@@ -240,8 +240,9 @@ static void install_file_hooks() {
 }
 
 
-__attribute__((constructor)) void install_antidetection_hooks() {
-    LOGD("Installing anti-detection hooks...");
-    install_file_hooks(); 
-    LOGD("Anti-detection hooks installation complete");
-}
+// Disabled in dev-0.4.5: no-op constructor removed alongside VirtualSpoof.cpp.
+// __attribute__((constructor)) void install_antidetection_hooks() {
+//     LOGD("Installing anti-detection hooks...");
+//     install_file_hooks(); 
+//     LOGD("Anti-detection hooks installation complete");
+// }

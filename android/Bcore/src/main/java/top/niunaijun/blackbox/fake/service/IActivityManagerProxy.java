@@ -15,6 +15,7 @@ import android.os.IInterface;
 import android.util.Log;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Objects;
@@ -589,7 +590,22 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[i] = null;
                 }
             }
-            return method.invoke(who, args);
+            if (args != null && args.length > 0 && args[args.length - 1] instanceof Integer) {
+                int targetUserId = (Integer) args[args.length - 1];
+                if (targetUserId < 0) {
+                    args[args.length - 1] = BlackBoxCore.getHostUserId();
+                }
+            }
+            try {
+                return method.invoke(who, args);
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof SecurityException) {
+                    Slog.w(TAG, "BroadcastIntent SecurityException suppressed: " + cause.getMessage());
+                    return 0;
+                }
+                throw cause != null ? cause : e;
+            }
         }
 
         int getIntentIndex(Object[] args) {

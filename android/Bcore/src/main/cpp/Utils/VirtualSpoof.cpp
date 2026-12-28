@@ -72,8 +72,9 @@ void install_property_get_hook() {
 }
 
 
-__attribute__((constructor)) void init_virtual_spoof()
-{
-    install_property_get_hook();
-    LOGD("VirtualSpoof: __system_property_get hook loaded");
-}
+// Disabled in dev-0.4.5: never patch libc.so __system_property_get so native code sees real device properties.
+// __attribute__((constructor)) void init_virtual_spoof()
+// {
+//     install_property_get_hook();
+//     LOGD("VirtualSpoof: __system_property_get hook loaded");
+// }

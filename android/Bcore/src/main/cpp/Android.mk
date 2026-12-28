@@ -35,9 +35,7 @@ IO.cpp \
 Utils/elf_util.cpp \
 Hook/DexFileHook.cpp \
 Hook/FileSystemHook.cpp \
-Utils/VirtualSpoof.cpp \
 Utils/HexDump.cpp \
-Utils/AntiDetection.cpp \
 Hook/VMClassLoaderHook.cpp \
 Hook/UnixFileSystemHook.cpp \
 Hook/BinderHook.cpp \
@@ -51,6 +49,6 @@ LOCAL_LDFLAGS += -Wl,--gc-sections,--strip-all,-z,max-page-size=16384
 LOCAL_ARM_MODE := arm
 
 LOCAL_CPP_FEATURES := exceptions
-LOCAL_STATIC_LIBRARIES := libdobby xdl
+LOCAL_STATIC_LIBRARIES := xdl
 LOCAL_LDLIBS := -llog -landroid -lz
 include $(BUILD_SHARED_LIBRARY)

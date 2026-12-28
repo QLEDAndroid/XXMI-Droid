@@ -1756,33 +1756,30 @@ public class BlackBoxCore extends ClientConfiguration {
 
     
     public static boolean isRunningApplication(String packageName, int userId) {
-        
+        if (packageName == null || packageName.isEmpty()) {
+            return false;
+        }
         try {
-            
-            android.app.ActivityManager am = (android.app.ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
-            if (am == null) return false;
-            
-            
-            
-            ServiceManager.get();
-            top.niunaijun.blackbox.core.system.am.ActivityStack stack =
-                (top.niunaijun.blackbox.core.system.am.ActivityStack) ServiceManager.getService(ServiceManager.ACTIVITY_MANAGER);
-            if (stack == null) return false;
-            java.util.Map<Integer, top.niunaijun.blackbox.core.system.am.TaskRecord> tasks =
-                    top.niunaijun.blackbox.utils.Reflector.with(stack).field("mTasks").get();
-            if (tasks == null) return false;
-            for (top.niunaijun.blackbox.core.system.am.TaskRecord task : tasks.values()) {
-                if (task.userId == userId && task.taskAffinity != null && task.taskAffinity.contains(packageName)) {
-                    
-                    for (top.niunaijun.blackbox.core.system.am.ActivityRecord activity : task.activities) {
-                        if (!activity.finished) {
-                            return true;
+            top.niunaijun.blackbox.entity.am.RunningAppProcessInfo info =
+                    getBActivityManager().getRunningAppProcesses(packageName, userId);
+            if (info != null && info.mAppProcessInfoList != null) {
+                for (ActivityManager.RunningAppProcessInfo proc : info.mAppProcessInfoList) {
+                    if (proc == null) continue;
+                    if (packageName.equals(proc.processName)
+                            || (proc.processName != null && proc.processName.startsWith(packageName + ":"))) {
+                        return true;
+                    }
+                    if (proc.pkgList != null) {
+                        for (String pkg : proc.pkgList) {
+                            if (packageName.equals(pkg)) {
+                                return true;
+                            }
                         }
                     }
                 }
             }
-        } catch (Exception e) {
-            Slog.w(TAG, "isRunningApplication failed: " + e.getMessage());
+        } catch (Throwable t) {
+            Slog.w(TAG, "isRunningApplication failed: " + t.getMessage());
         }
         return false;
     }
