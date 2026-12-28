@@ -51,18 +51,27 @@ class XxmiApplication : Application() {
                         val manifestFile = rootFiles?.let {
                             File(it, "xxmi/games/$pkg/active_manifest.json")
                         }
-                        val manifestPath = if (manifestFile != null && manifestFile.exists()) {
-                            manifestFile.absolutePath
-                        } else {
-                            ""
+                        if (manifestFile == null || !manifestFile.exists()) {
+                            Log.i(TAG, "Skipping nativeInitRuntime for $pkg (no active_manifest.json)")
+                            return
                         }
+                        val hasEnabledBundles = runCatching {
+                            val json = org.json.JSONObject(manifestFile.readText())
+                            val bundles = json.optJSONArray("enabled_bundles")
+                            bundles != null && bundles.length() > 0
+                        }.getOrDefault(false)
+                        if (!hasEnabledBundles) {
+                            Log.i(TAG, "Skipping nativeInitRuntime for $pkg (0 enabled_bundles)")
+                            return
+                        }
+                        val manifestPath = manifestFile.absolutePath
 
                         runCatching {
                             val initJson = XxmiNativeBridge.nativeInitRuntime(manifestPath)
                             Log.i(
                                 TAG,
                                 "Pre-Vulkan hook injected for $pkg (proc=$processName, user=$userId, " +
-                                    "manifest=${manifestPath.ifEmpty { "<none>" }}): $initJson",
+                                    "manifest=$manifestPath): $initJson",
                             )
                         }.onFailure { err ->
                             Log.e(TAG, "nativeInitRuntime failed for $pkg: ${err.message}", err)

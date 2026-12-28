@@ -25,6 +25,8 @@ struct DeviceDispatch {
     PFN_vkDestroyBuffer          destroy_buffer       = nullptr;
     PFN_vkCreateImage            create_image         = nullptr;
     PFN_vkDestroyImage           destroy_image        = nullptr;
+    PFN_vkFreeCommandBuffers     free_command_buffers = nullptr;
+    PFN_vkResetCommandBuffer     reset_command_buffer = nullptr;
     PFN_vkCmdBindVertexBuffers   bind_vertex_buffers  = nullptr;
     PFN_vkCmdBindIndexBuffer     bind_index_buffer    = nullptr;
     PFN_vkCmdBindDescriptorSets  bind_descriptor_sets = nullptr;
@@ -102,14 +104,65 @@ static VKAPI_ATTR void VKAPI_CALL xxmi_vkDestroyBuffer(
     VkBuffer buffer,
     const VkAllocationCallbacks* pAllocator)
 {
-    if (buffer != VK_NULL_HANDLE) {
+    DeviceDispatch dd{};
+    {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
-        g_buffer_hashes.erase(buffer);
+        if (buffer != VK_NULL_HANDLE) {
+            g_buffer_hashes.erase(buffer);
+        }
+        auto it = g_device_dispatch.find(device);
+        if (it != g_device_dispatch.end()) dd = it->second;
+        else if (!g_device_dispatch.empty()) dd = g_device_dispatch.begin()->second;
     }
-    const DeviceDispatch dd = get_device_dispatch_copy(device);
     if (dd.destroy_buffer) {
         dd.destroy_buffer(device, buffer, pAllocator);
     }
+}
+
+static VKAPI_ATTR void VKAPI_CALL xxmi_vkFreeCommandBuffers(
+    VkDevice device,
+    VkCommandPool commandPool,
+    uint32_t commandBufferCount,
+    const VkCommandBuffer* pCommandBuffers)
+{
+    DeviceDispatch dd{};
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        if (pCommandBuffers) {
+            for (uint32_t i = 0; i < commandBufferCount; ++i) {
+                if (pCommandBuffers[i] != VK_NULL_HANDLE) {
+                    g_cmd_state.erase(pCommandBuffers[i]);
+                }
+            }
+        }
+        auto it = g_device_dispatch.find(device);
+        if (it != g_device_dispatch.end()) dd = it->second;
+        else if (!g_device_dispatch.empty()) dd = g_device_dispatch.begin()->second;
+    }
+    if (dd.free_command_buffers) {
+        dd.free_command_buffers(device, commandPool, commandBufferCount, pCommandBuffers);
+    }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL xxmi_vkResetCommandBuffer(
+    VkCommandBuffer commandBuffer,
+    VkCommandBufferResetFlags flags)
+{
+    DeviceDispatch dd{};
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        auto cit = g_cmd_state.find(commandBuffer);
+        if (cit != g_cmd_state.end()) {
+            auto dit = g_device_dispatch.find(cit->second.device);
+            if (dit != g_device_dispatch.end()) dd = dit->second;
+            g_cmd_state.erase(cit);
+        }
+        if (dd.reset_command_buffer == nullptr && !g_device_dispatch.empty()) {
+            dd = g_device_dispatch.begin()->second;
+        }
+    }
+    if (!dd.reset_command_buffer) return VK_ERROR_INITIALIZATION_FAILED;
+    return dd.reset_command_buffer(commandBuffer, flags);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xxmi_vkCreateImage(
@@ -250,12 +303,20 @@ static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDrawIndexed(
         XXMI_LOGI("vkCmdDrawIndexed milestone #%llu (indexCount=%u firstIndex=%u)",
                   static_cast<unsigned long long>(n), indexCount, firstIndex);
     }
-    CmdBindState st{};
-    const DeviceDispatch dd = get_cmd_dispatch_copy(cmd, st);
-
+    DeviceDispatch dd{};
     uint64_t target_hash = 0;
     {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        CmdBindState st{};
+        auto cit = g_cmd_state.find(cmd);
+        if (cit != g_cmd_state.end()) {
+            st = cit->second;
+            auto dit = g_device_dispatch.find(st.device);
+            if (dit != g_device_dispatch.end()) dd = dit->second;
+        }
+        if (dd.cmd_draw_indexed == nullptr && !g_device_dispatch.empty()) {
+            dd = g_device_dispatch.begin()->second;
+        }
         if (st.bound_ib != VK_NULL_HANDLE) {
             auto it = g_buffer_hashes.find(st.bound_ib);
             if (it != g_buffer_hashes.end()) target_hash = it->second;
@@ -296,6 +357,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
     PFN_vkVoidFunction real_fn = g_orig_gdpa(device, pName);
     if (!real_fn || !pName) return real_fn;
 
+    XxmiRuntime* rt = g_runtime_ptr.load(std::memory_order_acquire);
+    if (rt == nullptr || !rt->has_rules()) {
+        return real_fn;
+    }
+
     if (std::strcmp(pName, "vkCreateBuffer") == 0) {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
         g_device_dispatch[device].create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(real_fn);
@@ -315,6 +381,18 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
         g_device_dispatch[device].destroy_image = reinterpret_cast<PFN_vkDestroyImage>(real_fn);
         return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkDestroyImage);
+    }
+    if (std::strcmp(pName, "vkFreeCommandBuffers") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].free_command_buffers =
+            reinterpret_cast<PFN_vkFreeCommandBuffers>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkFreeCommandBuffers);
+    }
+    if (std::strcmp(pName, "vkResetCommandBuffer") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].reset_command_buffer =
+            reinterpret_cast<PFN_vkResetCommandBuffer>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkResetCommandBuffer);
     }
     if (std::strcmp(pName, "vkCmdBindVertexBuffers") == 0) {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
@@ -360,7 +438,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetInstanceProcAddr(
     if (!real_fn || !pName) return real_fn;
 
     if (std::strcmp(pName, "vkGetDeviceProcAddr") == 0) {
-        g_orig_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(real_fn);
+        if (g_orig_gdpa == nullptr) {
+            g_orig_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(real_fn);
+        }
         return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkGetDeviceProcAddr);
     }
     return real_fn;

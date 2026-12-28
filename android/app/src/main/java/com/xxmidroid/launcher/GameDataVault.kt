@@ -76,18 +76,20 @@ object GameDataVault {
         val contPath = containerDataPath(context, pkg)
 
         // 2. Check host files/ existence and stats
-        val hostStats = statDir(hostPath)
-        if (hostStats == null || hostStats.first == 0L) {
-            return SwapOutcome.SkippedEmpty("Host Android/data/$pkg/files is empty or absent")
+        val expectedCount = when (val hostCheck = statDir(hostPath)) {
+            is DirCheck.Failed -> return SwapOutcome.Error(hostCheck.reason)
+            is DirCheck.AbsentOrEmpty -> return SwapOutcome.SkippedEmpty("Host Android/data/$pkg/files is empty or absent")
+            is DirCheck.NonEmpty -> hostCheck.topEntryCount
         }
-        val (expectedCount, expectedKb) = hostStats
+        val expectedKb = 0L
 
         // 3. Check container files/ does not already contain non-empty data
-        val contStats = statDir(contPath)
-        if (contStats != null && contStats.first > 0L) {
-            return SwapOutcome.Conflict(
-                "Container data already exists and is non-empty ($contPath: ${contStats.first} files). Refusing to overwrite.",
+        when (val contCheck = statDir(contPath)) {
+            is DirCheck.Failed -> return SwapOutcome.Error(contCheck.reason)
+            is DirCheck.NonEmpty -> return SwapOutcome.Conflict(
+                "Container data already exists and is non-empty ($contPath: ${contCheck.topEntryCount} entries). Refusing to overwrite.",
             )
+            is DirCheck.AbsentOrEmpty -> Unit
         }
 
         // 4. Write-ahead journal: MOVING_TO_CONTAINER
@@ -114,16 +116,20 @@ object GameDataVault {
             return SwapOutcome.Error("Atomic mv failed (exit=$mvCode): $mvOut")
         }
 
-        // 6. Verify post-move integrity
-        val hostStillExists = runShizukuShell("[ -e '$hostPath' ] && echo EXISTS || true").second.contains("EXISTS")
-        val postStats = statDir(contPath)
-        if (hostStillExists || postStats == null ||
-            postStats.first != expectedCount || postStats.second != expectedKb
-        ) {
+        // 6. Verify post-move integrity (fast top-level entry count + anti-nesting guard)
+        val verifyCmd =
+            "([ -e '$hostPath' ] && echo 'HOST_EXISTS' || echo 'HOST_GONE') && " +
+                "([ -d '$contPath/files' ] && echo 'NESTED' || echo 'NO_NEST')"
+        val (vCode, vOut) = runShizukuShell(verifyCmd, timeoutSec = 10)
+        val hostStillExists = vCode != 0 || vOut.contains("HOST_EXISTS")
+        val nestedFilesDir = vCode != 0 || vOut.contains("NESTED")
+        val postCheck = statDir(contPath)
+        val postOk = postCheck is DirCheck.NonEmpty && postCheck.topEntryCount == expectedCount
+        if (hostStillExists || nestedFilesDir || !postOk) {
             Log.e(
                 TAG,
-                "Post-move verification failed: hostExists=$hostStillExists " +
-                    "expected=($expectedCount,$expectedKb KB) actual=$postStats",
+                "Post-move verification failed: vCode=$vCode hostExists=$hostStillExists " +
+                    "nested=$nestedFilesDir expected=$expectedCount actual=$postCheck",
             )
             attemptRollback(hostPath, contPath)
             clearJournal(context)
@@ -140,7 +146,7 @@ object GameDataVault {
             expectedFileCount = expectedCount,
             expectedTotalKb = expectedKb,
         )
-        Log.i(TAG, "Swapped $pkg data to container ($expectedCount files, $expectedKb KB)")
+        Log.i(TAG, "Swapped $pkg data to container ($expectedCount entries)")
         return SwapOutcome.Swapped(expectedCount, expectedKb)
     }
 
@@ -170,18 +176,21 @@ object GameDataVault {
 
         val contExists = runShizukuShell("[ -d '$contPath' ] && echo YES || true").second.contains("YES")
         if (!contExists) {
-            val hostStats = statDir(hostPath)
-            if (hostStats != null && hostStats.first > 0L) {
+            val hostCheck = statDir(hostPath)
+            if (hostCheck is DirCheck.NonEmpty) {
                 clearJournal(context)
-                return@runCatching "Host data already present for $pkg (${hostStats.first} files); cleared journal"
+                return@runCatching "Host data already present for $pkg (${hostCheck.topEntryCount} entries); cleared journal"
             }
             error("Container path missing during revert: $contPath")
         }
 
         // Remove hostPath ONLY if it is an empty stub directory (NEVER delete non-empty data)
         val hostCheck = statDir(hostPath)
-        if (hostCheck != null && hostCheck.first > 0L) {
-            error("Host path $hostPath is non-empty (${hostCheck.first} files); refusing to overwrite during revert")
+        if (hostCheck is DirCheck.Failed) {
+            error(hostCheck.reason)
+        }
+        if (hostCheck is DirCheck.NonEmpty) {
+            error("Host path $hostPath is non-empty (${hostCheck.topEntryCount} entries); refusing to overwrite during revert")
         }
 
         val hostParent = File(hostPath).parent ?: error("Invalid host path")
@@ -193,13 +202,13 @@ object GameDataVault {
         require(code == 0) { "Revert mv failed (exit=$code): $out" }
 
         val postHost = statDir(hostPath)
-        require(postHost != null && (postHost.first >= expectedCount || postHost.first > 0L)) {
+        require(postHost is DirCheck.NonEmpty && (postHost.topEntryCount >= expectedCount || postHost.topEntryCount > 0L)) {
             "Post-revert verification failed for $hostPath (got=$postHost, expectedCount=$expectedCount)"
         }
 
         clearJournal(context)
-        Log.i(TAG, "Reverted $pkg data to host (${postHost.first} files, ${postHost.second} KB)")
-        "Reverted $pkg (${postHost.first} files, ${postHost.second} KB)"
+        Log.i(TAG, "Reverted $pkg data to host (${postHost.topEntryCount} entries)")
+        "Reverted $pkg (${postHost.topEntryCount} entries)"
     }
 
     fun recoverIfNeeded(context: Context): String? {
@@ -223,22 +232,34 @@ object GameDataVault {
         )
     }
 
-    private fun statDir(path: String): Pair<Long, Long>? {
+    private sealed class DirCheck {
+        data object AbsentOrEmpty : DirCheck()
+        data class NonEmpty(val topEntryCount: Long) : DirCheck()
+        data class Failed(val reason: String) : DirCheck()
+    }
+
+    private fun statDir(path: String): DirCheck {
         val cmd =
-            "if [ -d '$path' ]; then " +
-                "CNT=\$(find '$path' -type f 2>/dev/null | wc -l); " +
-                "set -- \$(du -sk '$path' 2>/dev/null); " +
-                "KB=\${1:-0}; " +
-                "echo \"\$CNT|\$KB\"; " +
+            "if [ ! -d '$path' ]; then " +
+                "echo 'ABSENT|0'; " +
+                "else " +
+                "CNT=\$(ls -A '$path' 2>/dev/null | wc -l); " +
+                "echo \"OK|\$CNT\"; " +
                 "fi"
-        val (code, out) = runShizukuShell(cmd, timeoutSec = 20)
-        if (code != 0) return null
-        val line = out.trim().lineSequence().lastOrNull { it.contains("|") } ?: return null
+        val (code, out) = runShizukuShell(cmd, timeoutSec = 10)
+        if (code != 0) {
+            return DirCheck.Failed("statDir($path) shell failed (exit=$code): ${out.trim()}")
+        }
+        val line = out.trim().lineSequence().lastOrNull { it.contains("|") }
+            ?: return DirCheck.Failed("statDir($path) unexpected output: ${out.trim()}")
         val parts = line.split("|")
-        if (parts.size != 2) return null
-        val count = parts[0].trim().toLongOrNull() ?: return null
-        val kb = parts[1].trim().toLongOrNull() ?: 0L
-        return count to kb
+        if (parts.size != 2) {
+            return DirCheck.Failed("statDir($path) malformed output: $line")
+        }
+        if (parts[0] == "ABSENT") return DirCheck.AbsentOrEmpty
+        val count = parts[1].trim().toLongOrNull()
+            ?: return DirCheck.Failed("statDir($path) invalid count: ${parts[1]}")
+        return if (count == 0L) DirCheck.AbsentOrEmpty else DirCheck.NonEmpty(count)
     }
 
     private fun writeJournalAtomic(

@@ -16,8 +16,8 @@ android {
         applicationId = "com.xxmidroid.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.4.2-dev"
+        versionCode = 11
+        versionName = "0.4.3-dev"
 
         ndk {
             abiFilters += "arm64-v8a"

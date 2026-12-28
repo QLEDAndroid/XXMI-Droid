@@ -260,6 +260,7 @@ void XxmiRuntime::unload_all() {
         }
     }
     bundles_.clear();
+    has_rules_.store(false, std::memory_order_release);
 }
 
 bool XxmiRuntime::map_and_verify_bundle(
@@ -370,8 +371,12 @@ bool XxmiRuntime::load_single_bundle(
     if (!map_and_verify_bundle(mod_id, bundle_path, *bundle, out_error)) {
         return false;
     }
+    const bool bundle_has_rules = (bundle->header && bundle->header->rule_count > 0);
     std::lock_guard<std::mutex> lock(mu_);
     bundles_.push_back(std::move(bundle));
+    if (bundle_has_rules) {
+        has_rules_.store(true, std::memory_order_release);
+    }
     return true;
 }
 
@@ -399,6 +404,7 @@ bool XxmiRuntime::load_manifest(
 
     auto entries = parse_manifest_bundles(json_text);
     std::vector<std::unique_ptr<LoadedBundle>> next_bundles;
+    bool any_rules = false;
     for (const auto& entry : entries) {
         std::string full_path = entry.path;
         if (!full_path.empty() && full_path[0] != '/') {
@@ -407,6 +413,9 @@ bool XxmiRuntime::load_manifest(
         auto b = std::make_unique<LoadedBundle>();
         std::string err;
         if (map_and_verify_bundle(entry.mod_id, full_path, *b, err)) {
+            if (b->header && b->header->rule_count > 0) {
+                any_rules = true;
+            }
             next_bundles.push_back(std::move(b));
         } else {
             out_warnings.push_back(err);
@@ -421,6 +430,7 @@ bool XxmiRuntime::load_manifest(
         }
     }
     bundles_ = std::move(next_bundles);
+    has_rules_.store(any_rules, std::memory_order_release);
     return true;
 }
 
@@ -457,6 +467,9 @@ DrawEvalResult XxmiRuntime::evaluate_draw(
 {
     draws_seen_.fetch_add(1, std::memory_order_relaxed);
     DrawEvalResult res{};
+    if (!has_rules_.load(std::memory_order_acquire)) {
+        return res;
+    }
 
     std::lock_guard<std::mutex> lock(mu_);
     for (const auto& b : bundles_) {

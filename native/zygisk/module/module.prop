@@ -1,6 +1,6 @@
 id=xxmi_droid_zygisk
 name=XXMI-Droid Zygisk Injector
-version=v0.4.2-dev
-versionCode=10
+version=v0.4.3-dev
+versionCode=11
 author=XXMI-Droid
 description=Zero-container pre-Vulkan mod injector for XXMI-Droid (arm64-v8a)
