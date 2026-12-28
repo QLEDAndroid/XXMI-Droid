@@ -1,5 +1,7 @@
+#include "../include/vk_hook_bootstrap.hpp"
 #include "../include/xxmivk_format.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <dlfcn.h>
 #include <mutex>
@@ -26,6 +28,9 @@ static PFN_vkGetInstanceProcAddr g_orig_gipa = nullptr;
 static PFN_vkGetDeviceProcAddr   g_orig_gdpa = nullptr;
 static std::mutex g_dispatch_mu;
 static std::unordered_map<VkDevice, DeviceDispatch> g_device_dispatch;
+static std::atomic<bool> g_hooks_active{false};
+static std::atomic<uint64_t> g_gipa_hits{0};
+static std::atomic<uint64_t> g_gdpa_hits{0};
 
 static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDispatch(
     VkCommandBuffer cmd, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -47,6 +52,7 @@ static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDrawIndexed(
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
     VkDevice device, const char* pName)
 {
+    g_gdpa_hits.fetch_add(1, std::memory_order_relaxed);
     PFN_vkVoidFunction real_fn = g_orig_gdpa(device, pName);
     if (!real_fn || !pName) return real_fn;
 
@@ -68,6 +74,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetInstanceProcAddr(
     VkInstance instance, const char* pName)
 {
+    g_gipa_hits.fetch_add(1, std::memory_order_relaxed);
     PFN_vkVoidFunction real_fn = g_orig_gipa(instance, pName);
     if (!real_fn || !pName) return real_fn;
 
@@ -79,6 +86,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetInstanceProcAddr(
 }
 
 extern "C" bool init_vulkan_preinit_hooks() {
+    if (g_hooks_active.load(std::memory_order_relaxed)) {
+        return true;
+    }
     void* vk_lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_GLOBAL);
     if (!vk_lib) return false;
 
@@ -92,8 +102,23 @@ extern "C" bool init_vulkan_preinit_hooks() {
         "libvulkan.so", "vkGetDeviceProcAddr",
         reinterpret_cast<void*>(&xxmi_vkGetDeviceProcAddr),
         reinterpret_cast<void**>(&g_orig_gdpa));
-    return (stub_i != nullptr && stub_d != nullptr);
+    const bool ok = (stub_i != nullptr && stub_d != nullptr);
+    g_hooks_active.store(ok, std::memory_order_relaxed);
+    return ok;
 #else
+    g_hooks_active.store(true, std::memory_order_relaxed);
     return true;
 #endif
+}
+
+extern "C" bool are_vulkan_hooks_active() {
+    return g_hooks_active.load(std::memory_order_relaxed);
+}
+
+extern "C" uint64_t get_gipa_hits() {
+    return g_gipa_hits.load(std::memory_order_relaxed);
+}
+
+extern "C" uint64_t get_gdpa_hits() {
+    return g_gdpa_hits.load(std::memory_order_relaxed);
 }

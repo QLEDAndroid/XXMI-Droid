@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 private val BgCanvas = Color(0xFF0D1017)
 private val BgCard = Color(0xFF131822)
@@ -97,6 +100,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LauncherScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var activeTab by remember { mutableStateOf("Mods") }
     var selectedGame by remember { mutableStateOf(ModStorage.supportedGames.first()) }
     var mods by remember(selectedGame) {
         mutableStateOf(ModStorage.listMods(context, selectedGame.packageName))
@@ -107,6 +112,21 @@ private fun LauncherScreen() {
     fun appendLog(msg: String) {
         logs.add(0, msg)
         if (logs.size > 30) logs.removeAt(logs.lastIndex)
+    }
+
+    val saveReportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val bytes = ReportExporter.writeReportToUri(context, uri)
+                    appendLog("Saved xxmi_report.txt ($bytes B)")
+                }.onFailure { err ->
+                    appendLog("Report export failed: ${err.message}")
+                }
+            }
+        }
     }
 
     val isInstalled = remember(selectedGame) {
@@ -214,32 +234,98 @@ private fun LauncherScreen() {
                 }
             }
 
-            // Imported .xxmivk Bundles Header
+            // Mods | Health Tab Switcher
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "MOD BUNDLES (${mods.size})",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                )
-                Text(
-                    text = "filesDir/xxmi/games/${selectedGame.shortName}",
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
+                listOf("Mods", "Health").forEach { tab ->
+                    val selected = activeTab == tab
+                    Surface(
+                        color = if (selected) CobaltPrimary else BgElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) CobaltPrimary else BorderSubtle),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { activeTab = tab },
+                    ) {
+                        Text(
+                            text = tab,
+                            color = if (selected) Color.White else TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
+                        )
+                    }
+                }
             }
 
-            // Mods List
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            if (activeTab == "Health") {
+                Surface(
+                    color = BgCard,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "DIAGNOSTICS & DEVICE HEALTH",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Collects device model, Android SDK, OS page size, ShadowHook Vulkan probe, @xxmi_droid_ipc self-test, and bounded logcat for this PID.",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                        Button(
+                            onClick = { saveReportLauncher.launch("xxmi_report.txt") },
+                            colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Save Report (xxmi_report.txt)",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Imported .xxmivk Bundles Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "MOD BUNDLES (${mods.size})",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Text(
+                        text = "filesDir/xxmi/games/${selectedGame.shortName}",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+
+                // Mods List
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 if (mods.isEmpty()) {
                     item {
                         Surface(
@@ -306,6 +392,7 @@ private fun LauncherScreen() {
                         }
                     }
                 }
+            }
             }
 
             // Bounded XXMI-VK Log Strip

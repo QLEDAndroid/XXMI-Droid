@@ -74,6 +74,20 @@ class TestHybridTranspilerAndCppABI(unittest.TestCase):
                 res = subprocess.run([str(reader_bin), str(out_bin)], check=True, capture_output=True, text=True)
                 self.assertIn("OK: C++20 mmap ABI verified", res.stdout)
 
+                rt_bin = Path(tmp) / "test_runtime_ipc"
+                subprocess.run(
+                    [
+                        "g++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+                        str(ROOT / "native/tests/test_xxmivk_runtime_ipc.cpp"),
+                        str(ROOT / "native/src/xxmivk_runtime.cpp"),
+                        str(ROOT / "native/src/ipc_server.cpp"),
+                        "-o", str(rt_bin),
+                    ],
+                    check=True,
+                )
+                rt_res = subprocess.run([str(rt_bin), str(out_bin)], check=True, capture_output=True, text=True)
+                self.assertIn("OK: C++20 XxmiRuntime + XxmiIpcHeader + IPC roundtrip verified", rt_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
