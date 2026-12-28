@@ -65,7 +65,7 @@ class GameSessionGuardService : Service() {
     }
 
     private fun isTargetRunning(pkg: String): Boolean {
-        val bcoreRunning = runCatching { BlackBoxCore.get().isRunning(pkg, 0) }.getOrDefault(false)
+        val bcoreRunning = runCatching { BlackBoxCore.isRunningApplication(pkg, 0) }.getOrDefault(false)
         if (bcoreRunning) return true
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
         return am.runningAppProcesses.orEmpty().any { proc ->

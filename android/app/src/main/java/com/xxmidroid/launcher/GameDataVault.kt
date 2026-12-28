@@ -208,7 +208,7 @@ object GameDataVault {
         val state = journal.optString("state", STATE_IDLE)
         if (state == STATE_IDLE) return null
         val pkg = journal.optString("pkg", "")
-        val running = runCatching { BlackBoxCore.get().isRunning(pkg, 0) }.getOrDefault(false)
+        val running = runCatching { BlackBoxCore.isRunningApplication(pkg, 0) }.getOrDefault(false)
         if (running) return null
 
         return revertToHost(context).fold(
