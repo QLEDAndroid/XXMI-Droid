@@ -1,0 +1,23 @@
+# Token-saver ignore list for Antigravity / AI IDE indexing
+*.xxmivk
+*.dds
+*.astc
+*.ktx2
+*.buf
+*.ib
+*.spv
+*.apk
+*.so
+*.o
+*.a
+*.zip
+*.mp4
+*.png
+*.jpg
+diag_bundles/
+dumps/
+build/
+_artifact/
+_bundle_tmp/
+__pycache__/
+*.pyc

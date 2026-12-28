@@ -1,0 +1,22 @@
+name: CI Validate (Python + C++20 ABI)
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: pip install pillow
+      - name: Run Python transpiler & C++20 mmap ABI tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Validate JSON hash_map skeletons
+        run: |
+          python3 -c "import glob, json; [json.load(open(p)) for p in glob.glob('config/hash_maps/*.json')]; print('Hash maps OK')"

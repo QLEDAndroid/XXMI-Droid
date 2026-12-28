@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "game_id": "zzmi",
+  "mod_fixture": "N25 Miku - Robin",
+  "semantic_texture_slots": {
+    "Diffuse": {
+      "vk_set": -1,
+      "vk_binding": -1
+    },
+    "NormalMap": {
+      "vk_set": -1,
+      "vk_binding": -1
+    },
+    "LightMap": {
+      "vk_set": -1,
+      "vk_binding": -1
+    },
+    "MaterialMap": {
+      "vk_set": -1,
+      "vk_binding": -1
+    }
+  },
+  "raw_slot_fallback": {
+    "ps-t3": {
+      "vk_set": -1,
+      "vk_binding": -1
+    }
+  },
+  "buffers": {
+    "0d02423a": {
+      "label": "RobinHairBlend",
+      "role": "SKINNING_AND_DRAW",
+      "android_hash": "<DUMP>"
+    },
+    "5004b89b": {
+      "label": "RobinHairVertexLimitRaise",
+      "role": "VERTEX_LIMIT_RAISE",
+      "pc_override_vertex_count": 2119,
+      "pc_override_byte_stride": 40,
+      "android_hash": "<DUMP>"
+    },
+    "130fe8a9": {
+      "label": "RobinHairIB",
+      "role": "IB_SUBMESH",
+      "android_hash": "<DUMP>"
+    },
+    "4a39cf87": {
+      "label": "RobinBodyBlend",
+      "role": "SKINNING_AND_DRAW",
+      "android_hash": "<DUMP>"
+    },
+    "d3aba5da": {
+      "label": "RobinBodyVertexLimitRaise",
+      "role": "VERTEX_LIMIT_RAISE",
+      "pc_override_vertex_count": 10431,
+      "pc_override_byte_stride": 40,
+      "android_hash": "<DUMP>"
+    },
+    "e7d37ae7": {
+      "label": "RobinBodyA",
+      "role": "IB_SUBMESH",
+      "android_hash": "<DUMP>"
+    },
+    "785c2ca5": {
+      "label": "RobinFaceIB",
+      "role": "TEX_ONLY_SUBMESH",
+      "android_hash": "<DUMP>"
+    },
+    "ce035776": {
+      "label": "RobinHairShadow",
+      "role": "SHADOW_PASS",
+      "android_hash": "<DUMP>"
+    }
+  }
+}
