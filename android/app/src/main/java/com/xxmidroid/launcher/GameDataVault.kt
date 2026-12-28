@@ -14,7 +14,7 @@ import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
 sealed class SwapOutcome {
-    data class Swapped(val fileCount: Long, val totalBytes: Long) : SwapOutcome()
+    data class Swapped(val fileCount: Long, val totalKb: Long) : SwapOutcome()
     data class SkippedEmpty(val reason: String) : SwapOutcome()
     data class Conflict(val message: String) : SwapOutcome()
     data class Error(val message: String) : SwapOutcome()
@@ -80,7 +80,7 @@ object GameDataVault {
         if (hostStats == null || hostStats.first == 0L) {
             return SwapOutcome.SkippedEmpty("Host Android/data/$pkg/files is empty or absent")
         }
-        val (expectedCount, expectedBytes) = hostStats
+        val (expectedCount, expectedKb) = hostStats
 
         // 3. Check container files/ does not already contain non-empty data
         val contStats = statDir(contPath)
@@ -98,7 +98,7 @@ object GameDataVault {
             hostPath = hostPath,
             containerPath = contPath,
             expectedFileCount = expectedCount,
-            expectedTotalBytes = expectedBytes,
+            expectedTotalKb = expectedKb,
         )
 
         // 5. Ensure parent dir exists, remove empty stub if present (rmdir only, NEVER rm -rf), then atomic mv
@@ -109,7 +109,6 @@ object GameDataVault {
                 "mv '$hostPath' '$contPath'"
         val (mvCode, mvOut) = runShizukuShell(moveCmd, timeoutSec = 30)
         if (mvCode != 0) {
-            // Attempt rollback if host was partially touched
             attemptRollback(hostPath, contPath)
             clearJournal(context)
             return SwapOutcome.Error("Atomic mv failed (exit=$mvCode): $mvOut")
@@ -119,12 +118,12 @@ object GameDataVault {
         val hostStillExists = runShizukuShell("[ -e '$hostPath' ] && echo EXISTS || true").second.contains("EXISTS")
         val postStats = statDir(contPath)
         if (hostStillExists || postStats == null ||
-            postStats.first != expectedCount || postStats.second != expectedBytes
+            postStats.first != expectedCount || postStats.second != expectedKb
         ) {
             Log.e(
                 TAG,
                 "Post-move verification failed: hostExists=$hostStillExists " +
-                    "expected=($expectedCount,$expectedBytes) actual=$postStats",
+                    "expected=($expectedCount,$expectedKb KB) actual=$postStats",
             )
             attemptRollback(hostPath, contPath)
             clearJournal(context)
@@ -139,10 +138,10 @@ object GameDataVault {
             hostPath = hostPath,
             containerPath = contPath,
             expectedFileCount = expectedCount,
-            expectedTotalBytes = expectedBytes,
+            expectedTotalKb = expectedKb,
         )
-        Log.i(TAG, "Swapped $pkg data to container ($expectedCount files, $expectedBytes B)")
-        return SwapOutcome.Swapped(expectedCount, expectedBytes)
+        Log.i(TAG, "Swapped $pkg data to container ($expectedCount files, $expectedKb KB)")
+        return SwapOutcome.Swapped(expectedCount, expectedKb)
     }
 
     @Synchronized
@@ -155,7 +154,7 @@ object GameDataVault {
         val hostPath = journal.optString("host_path", "")
         val contPath = journal.optString("container_path", "")
         val expectedCount = journal.optLong("expected_file_count", 0L)
-        val expectedBytes = journal.optLong("expected_total_bytes", 0L)
+        val expectedKb = journal.optLong("expected_total_kb", 0L)
 
         require(hasShizukuPermission()) { "Shizuku permission unavailable for revert of $pkg" }
 
@@ -166,7 +165,7 @@ object GameDataVault {
             hostPath = hostPath,
             containerPath = contPath,
             expectedFileCount = expectedCount,
-            expectedTotalBytes = expectedBytes,
+            expectedTotalKb = expectedKb,
         )
 
         val contExists = runShizukuShell("[ -d '$contPath' ] && echo YES || true").second.contains("YES")
@@ -199,8 +198,8 @@ object GameDataVault {
         }
 
         clearJournal(context)
-        Log.i(TAG, "Reverted $pkg data to host (${postHost.first} files, ${postHost.second} B)")
-        "Reverted $pkg (${postHost.first} files, ${postHost.second} B)"
+        Log.i(TAG, "Reverted $pkg data to host (${postHost.first} files, ${postHost.second} KB)")
+        "Reverted $pkg (${postHost.first} files, ${postHost.second} KB)"
     }
 
     fun recoverIfNeeded(context: Context): String? {
@@ -228,8 +227,9 @@ object GameDataVault {
         val cmd =
             "if [ -d '$path' ]; then " +
                 "CNT=\$(find '$path' -type f 2>/dev/null | wc -l); " +
-                "BYTES=\$(du -sb '$path' 2>/dev/null | awk '{print \$1}'); " +
-                "echo \"\$CNT|\$BYTES\"; " +
+                "set -- \$(du -sk '$path' 2>/dev/null); " +
+                "KB=\${1:-0}; " +
+                "echo \"\$CNT|\$KB\"; " +
                 "fi"
         val (code, out) = runShizukuShell(cmd, timeoutSec = 20)
         if (code != 0) return null
@@ -237,8 +237,8 @@ object GameDataVault {
         val parts = line.split("|")
         if (parts.size != 2) return null
         val count = parts[0].trim().toLongOrNull() ?: return null
-        val bytes = parts[1].trim().toLongOrNull() ?: 0L
-        return count to bytes
+        val kb = parts[1].trim().toLongOrNull() ?: 0L
+        return count to kb
     }
 
     private fun writeJournalAtomic(
@@ -248,7 +248,7 @@ object GameDataVault {
         hostPath: String,
         containerPath: String,
         expectedFileCount: Long,
-        expectedTotalBytes: Long,
+        expectedTotalKb: Long,
     ) {
         val target = journalFile(context)
         val tmp = File(target.parentFile, "${target.name}.tmp")
@@ -258,7 +258,7 @@ object GameDataVault {
             .put("host_path", hostPath)
             .put("container_path", containerPath)
             .put("expected_file_count", expectedFileCount)
-            .put("expected_total_bytes", expectedTotalBytes)
+            .put("expected_total_kb", expectedTotalKb)
             .put("timestamp", System.currentTimeMillis())
 
         FileOutputStream(tmp).use { fos ->
@@ -279,7 +279,7 @@ object GameDataVault {
             hostPath = "",
             containerPath = "",
             expectedFileCount = 0L,
-            expectedTotalBytes = 0L,
+            expectedTotalKb = 0L,
         )
     }
 
@@ -294,20 +294,36 @@ object GameDataVault {
 
             val proc = method.invoke(
                 null,
-                arrayOf("sh", "-c", command),
+                arrayOf("sh", "-c", "($command) 2>&1"),
                 null,
                 null,
             ) as ShizukuRemoteProcess
 
-            val stdout = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
-            val stderr = BufferedReader(InputStreamReader(proc.errorStream)).use { it.readText() }
+            val outputBuilder = StringBuilder()
+            val readerThread = Thread {
+                runCatching {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            outputBuilder.append(line).append('\n')
+                            line = reader.readLine()
+                        }
+                    }
+                }
+            }.apply {
+                name = "xxmi-shizuku-drain"
+                isDaemon = true
+                start()
+            }
+
             val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroy()
+                readerThread.join(500)
                 return@runCatching -1 to "Shizuku command timed out after ${timeoutSec}s"
             }
-            val combined = if (stderr.isBlank()) stdout else "$stdout\n$stderr"
-            proc.exitValue() to combined
+            readerThread.join(1000)
+            proc.exitValue() to outputBuilder.toString()
         }.getOrElse { err ->
             -1 to (err.message ?: "Shizuku shell failed")
         }

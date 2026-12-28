@@ -45,11 +45,34 @@ class GameSessionGuardService : Service() {
 
     private fun monitorUntilExit(pkg: String) {
         try {
-            // Grace period for :p0 container process spin-up
-            Thread.sleep(3000)
-            while (monitoring && isTargetRunning(pkg)) {
-                Thread.sleep(1500)
+            // Phase 1 (Startup wait): poll every 500ms for up to 30s until target is seen running
+            var seenRunning = false
+            for (i in 0 until 60) {
+                if (!monitoring) return
+                if (isTargetRunning(pkg)) {
+                    seenRunning = true
+                    break
+                }
+                Thread.sleep(500)
             }
+
+            if (seenRunning) {
+                // Phase 2 (Active watch): poll every 1500ms until not running for 2 consecutive checks (3s)
+                var consecutiveStopped = 0
+                while (monitoring) {
+                    Thread.sleep(1500)
+                    if (!monitoring) return
+                    if (isTargetRunning(pkg)) {
+                        consecutiveStopped = 0
+                    } else {
+                        consecutiveStopped++
+                        if (consecutiveStopped >= 2) break
+                    }
+                }
+            } else {
+                Log.w(TAG, "Target $pkg never observed running within 30s; proceeding to safe revert")
+            }
+
             // Wait 750ms after exit before atomic revert
             Thread.sleep(750)
             GameDataVault.revertToHost(applicationContext)

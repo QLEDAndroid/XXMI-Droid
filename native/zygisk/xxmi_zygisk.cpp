@@ -10,33 +10,79 @@
 namespace {
 
 constexpr const char* TAG = "XXMI_ZYGISK";
-constexpr const char* LIB_XXMI_VK_PATH = "/data/local/tmp/xxmi/lib/arm64-v8a/libxxmi_vk.so";
 
-bool manifest_has_enabled_true(const std::string& path) {
-    if (::access(path.c_str(), R_OK) != 0) {
+bool extract_json_bool(const std::string& text, const char* key, bool& out) {
+    const std::string pattern = std::string("\"") + key + "\"";
+    size_t pos = text.find(pattern);
+    if (pos == std::string::npos) return false;
+    pos = text.find(':', pos + pattern.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < text.size() &&
+           (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n' || text[pos] == '\r')) {
+        ++pos;
+    }
+    if (text.compare(pos, 4, "true") == 0) {
+        out = true;
+        return true;
+    }
+    if (text.compare(pos, 5, "false") == 0) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool extract_json_string(const std::string& text, const char* key, std::string& out) {
+    const std::string pattern = std::string("\"") + key + "\"";
+    size_t pos = text.find(pattern);
+    if (pos == std::string::npos) return false;
+    pos = text.find(':', pos + pattern.size());
+    if (pos == std::string::npos) return false;
+    pos = text.find('"', pos + 1);
+    if (pos == std::string::npos) return false;
+    std::string val;
+    for (size_t i = pos + 1; i < text.size(); ++i) {
+        if (text[i] == '\\' && i + 1 < text.size()) {
+            val.push_back(text[++i]);
+            continue;
+        }
+        if (text[i] == '"') {
+            out = std::move(val);
+            return true;
+        }
+        val.push_back(text[i]);
+    }
+    return false;
+}
+
+bool read_trigger_json(
+    const std::string& trigger_path,
+    std::string& out_manifest_path,
+    std::string& out_lib_path)
+{
+    if (::access(trigger_path.c_str(), R_OK) != 0) {
         return false;
     }
-    std::ifstream ifs(path);
+    std::ifstream ifs(trigger_path);
     if (!ifs.is_open()) {
         return false;
     }
     std::ostringstream ss;
     ss << ifs.rdbuf();
     const std::string text = ss.str();
-    const size_t key_pos = text.find("\"enabled\"");
-    if (key_pos == std::string::npos) {
+
+    bool enabled = false;
+    if (!extract_json_bool(text, "enabled", enabled) || !enabled) {
         return false;
     }
-    size_t pos = text.find(':', key_pos + 9);
-    if (pos == std::string::npos) {
+    if (!extract_json_string(text, "manifest_path", out_manifest_path) || out_manifest_path.empty()) {
         return false;
     }
-    ++pos;
-    while (pos < text.size() &&
-           (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n' || text[pos] == '\r')) {
-        ++pos;
+    if (!extract_json_string(text, "lib_path", out_lib_path) || out_lib_path.empty()) {
+        return false;
     }
-    return text.compare(pos, 4, "true") == 0;
+    return true;
 }
 
 std::string jstring_to_std(JNIEnv* env, jstring s) {
@@ -83,8 +129,8 @@ public:
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
-        manifest_path_ = "/data/local/tmp/xxmi/games/" + pkg_ + "/active_manifest.json";
-        if (!manifest_has_enabled_true(manifest_path_)) {
+        const std::string trigger_path = "/data/local/tmp/xxmi/games/" + pkg_ + "/trigger.json";
+        if (!read_trigger_json(trigger_path, manifest_path_, lib_path_)) {
             should_inject_ = false;
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
@@ -96,13 +142,13 @@ public:
         if (!should_inject_) {
             return;
         }
-        void* handle = ::dlopen(LIB_XXMI_VK_PATH, RTLD_NOW | RTLD_GLOBAL);
+        void* handle = ::dlopen(lib_path_.c_str(), RTLD_NOW | RTLD_GLOBAL);
         if (handle == nullptr) {
             __android_log_print(
                 ANDROID_LOG_ERROR,
                 TAG,
                 "dlopen(%s) failed for %s: %s",
-                LIB_XXMI_VK_PATH,
+                lib_path_.c_str(),
                 pkg_.c_str(),
                 ::dlerror());
             return;
@@ -121,8 +167,9 @@ public:
         __android_log_print(
             ANDROID_LOG_INFO,
             TAG,
-            "Injecting pre-Vulkan runtime into %s (%s)",
+            "Injecting pre-Vulkan runtime into %s (lib=%s, manifest=%s)",
             pkg_.c_str(),
+            lib_path_.c_str(),
             manifest_path_.c_str());
         init_fn(manifest_path_.c_str());
     }
@@ -132,6 +179,7 @@ private:
     JNIEnv* env_ = nullptr;
     std::string pkg_;
     std::string manifest_path_;
+    std::string lib_path_;
     bool should_inject_ = false;
 };
 

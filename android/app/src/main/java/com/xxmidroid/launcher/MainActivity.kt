@@ -215,6 +215,7 @@ private fun LauncherScreen() {
 
     fun launchUnrootedContainer(target: GameTarget, useDataBridge: Boolean) {
         scope.launch(Dispatchers.IO) {
+            var swappedToContainer = false
             runCatching {
                 if (useDataBridge) {
                     withContext(Dispatchers.Main) {
@@ -222,9 +223,9 @@ private fun LauncherScreen() {
                     }
                     when (val swap = GameDataVault.prepareAndSwapToContainer(context, target.packageName)) {
                         is SwapOutcome.Swapped -> {
-                            GameSessionGuardService.start(context, target.packageName)
+                            swappedToContainer = true
                             withContext(Dispatchers.Main) {
-                                appendLog("Data Bridge: swapped ${swap.fileCount} files (${swap.totalBytes / (1024 * 1024)} MB)")
+                                appendLog("Data Bridge: swapped ${swap.fileCount} files (${swap.totalKb / 1024} MB)")
                             }
                         }
                         is SwapOutcome.SkippedEmpty -> {
@@ -279,21 +280,31 @@ private fun LauncherScreen() {
                     convertingStatus = "Launching ${target.shortName} in userspace..."
                 }
                 val launched = bb.launchApk(target.packageName, 0)
-                withContext(Dispatchers.Main) {
-                    convertingStatus = null
-                    if (launched) {
+                if (launched) {
+                    if (swappedToContainer) {
+                        GameSessionGuardService.start(context, target.packageName)
+                    }
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = null
                         containerStatus = "Hook Ready"
                         appendLog("Launched ${target.packageName} via :Bcore (user 0)")
-                    } else {
-                        containerStatus = "Error"
-                        appendLog("launchApk returned false for ${target.packageName}")
                     }
+                } else {
+                    error("launchApk returned false for ${target.packageName}")
                 }
             }.onFailure { err ->
+                val revertNote = if (swappedToContainer) {
+                    GameDataVault.revertToHost(context).fold(
+                        onSuccess = { msg -> " | $msg" },
+                        onFailure = { revErr -> " | revert failed: ${revErr.message}" },
+                    )
+                } else {
+                    ""
+                }
                 withContext(Dispatchers.Main) {
                     convertingStatus = null
                     containerStatus = "Error"
-                    appendLog("Launch failed: ${err.message}")
+                    appendLog("Launch failed: ${err.message}$revertNote")
                 }
             }
         }
