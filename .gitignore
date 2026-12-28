@@ -25,3 +25,4 @@ _bundle_tmp/
 *.jks
 *.keystore
 !android/app/dev-debug.keystore
+!android/Bcore/src/main/cpp/Dobby/arm64-v8a/libdobby.a
