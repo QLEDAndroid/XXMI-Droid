@@ -48,11 +48,21 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build-android --target xxmi_vk -j"$(nproc)"
 
-      - name: Verify 16 KB ELF LOAD alignment
+      - name: Verify 16 KB ELF LOAD alignment (>= 0x4000)
         run: |
           NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           READELF="$(find "${NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"
-          "${READELF}" -l build-android/libxxmi_vk.so | grep -E "LOAD|Align"
+          "${READELF}" -l build-android/libxxmi_vk.so | python3 -c '
+          import sys
+          lines = sys.stdin.read().splitlines()
+          loads = [l for l in lines if l.strip().startswith("LOAD")]
+          assert loads, "No LOAD segments found!"
+          for l in loads:
+              align = int(l.split()[-1], 16)
+              print(l)
+              assert align >= 0x4000, f"LOAD segment alignment {hex(align)} < 0x4000"
+          print(f"Verified {len(loads)} LOAD segments >= 0x4000 (16 KB)")
+          '
 
       - name: Upload libxxmi_vk.so workflow artifact
         uses: actions/upload-artifact@v4
@@ -68,3 +78,41 @@ jobs:
           draft: true
           prerelease: true
           files: build-android/libxxmi_vk.so
+
+  build-apk:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/dev-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure Android SDK 35 & CMake 3.22.1
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1"
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload Debug APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxmi-droid-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+      - name: Upload Debug APK to Draft GitHub Release (dev-* tags)
+        if: startsWith(github.ref, 'refs/tags/dev-')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: true
+          files: android/app/build/outputs/apk/debug/app-debug.apk

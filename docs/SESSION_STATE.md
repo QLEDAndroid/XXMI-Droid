@@ -2,13 +2,10 @@
 
 - **Architecture**: XXMI-Droid Hybrid Option 1 (Zero Root, Zero Modified APKs, Zero Android VMs).
 - **Verified Working**:
-  - `.ini` → `.xxmivk` compiler (`transpiler/xxmi_transpile.py`) verified against real ZZMI mod `N25 Miku - Robin` (27 rules, 43 assets, 129 bytecode instructions).
-  - DDS/BC7/BC6H/JPG → RGBA8/ASTC transcoder (`transpiler/texture_transcoder.py`) verified on all 22/22 textures.
-  - C++20 `mmap` reader (`native/tests/test_xxmivk_reader.cpp`) compiled with `-std=c++20 -Wall -Wextra -Werror` and proven 100% ABI-compatible with Python output.
-  - `.agent/skills/` populated with 4 XXMI-Droid workflow skills + 7 official upstream REA skills from `morluto/rea` and `smartworldarafath/REA_Skill` (`reverse-engineer-anything` + references, `rea-bug-fix`, `rea-analysis-optimization`, `rea-binary-disassembly`, `rea-game-asset-recovery`, `rea-artifact-format`, `rea-performance-crash-triage`) + `.mcp.json` + token savers (`.antigravityignore`, `.cursorignore`, `.agent/rules/token-saver.md`, `scripts/pack_low_token_diag.ps1`).
-  - Repo `QLEDAndroid/XXMI-Droid` initialized (`main` branch, public) with clean-room `.gitignore`.
-  - Phase 1a: `native/CMakeLists.txt` added (`arm64-v8a`, `-Wl,-z,max-page-size=16384`, ByteDance `ShadowHook` v1.1.1).
-  - Phase 1b: `.github/workflows/ci-validate.yml` updated to build `libxxmi_vk.so` on `workflow_dispatch` and `dev-*` tags, uploading to a draft GitHub Release (`draft: true`, `prerelease: true`).
+  - `.ini` -> `.xxmivk` compiler (`transpiler/xxmi_transpile.py`) + C++20 `mmap` reader (`native/tests/test_xxmivk_reader.cpp`) ABI parity green.
+  - `QLEDAndroid/XXMI-Droid` (`main`, public) CI `build-ndk` green: `libxxmi_vk.so` (`arm64-v8a`, `ShadowHook` v1.1.1, 3 `LOAD` segments verified `>= 0x4000`).
+  - Hardened 16 KB ELF alignment gate in `.github/workflows/ci-validate.yml`.
+  - Phase 1 Android shell scaffolded in `android/` (`com.xxmidroid.launcher`, `minSdk = 29`, `targetSdk = 35`, `arm64-v8a`, `:ui` + `:game` processes, EMMM2 cobalt-dark top bar, SAF `.xxmivk` importer, atomic `active_manifest.json`, `build-apk` CI job).
 - **Next Milestone (Phase 1c)**:
-  1. Trigger `workflow_dispatch` or push a `dev-*` tag to verify `libxxmi_vk.so` NDK build & 16 KB ELF alignment on GitHub Actions.
-  2. Stand up the minimal `NewBlackbox`-based `:game` container shell and verify `libxxmi_vk.so` pre-init hook on an owned Unity Vulkan test APK.
+  1. Integrate `NewBlackbox`-based `:game` container host in `GameContainerActivity` / `GameContainerService`.
+  2. Validate `libxxmi_vk.so` pre-init hook on an owned Unity Vulkan test APK (`com.xxmidroid.vktest`).

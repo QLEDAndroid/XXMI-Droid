@@ -1,0 +1,1 @@
+# XXMI-Droid ProGuard rules

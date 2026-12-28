@@ -1,0 +1,475 @@
+package com.xxmidroid.launcher
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private val BgCanvas = Color(0xFF0D1017)
+private val BgCard = Color(0xFF131822)
+private val BgElevated = Color(0xFF1B2230)
+private val BorderSubtle = Color(0xFF252E3F)
+private val CobaltPrimary = Color(0xFF3B82F6)
+private val EmeraldSafe = Color(0xFF10B981)
+private val AmberWarn = Color(0xFFF59E0B)
+private val TextPrimary = Color(0xFFF1F5F9)
+private val TextSecondary = Color(0xFF94A3B8)
+
+private val XxmiColorScheme = darkColorScheme(
+    primary = CobaltPrimary,
+    background = BgCanvas,
+    surface = BgCard,
+    surfaceVariant = BgElevated,
+    onPrimary = Color.White,
+    onBackground = TextPrimary,
+    onSurface = TextPrimary,
+    outline = BorderSubtle,
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = XxmiColorScheme) {
+                LauncherScreen()
+            }
+        }
+    }
+}
+
+@Composable
+private fun LauncherScreen() {
+    val context = LocalContext.current
+    var selectedGame by remember { mutableStateOf(ModStorage.supportedGames.first()) }
+    var mods by remember(selectedGame) {
+        mutableStateOf(ModStorage.listMods(context, selectedGame.packageName))
+    }
+    var containerStatus by remember { mutableStateOf("Idle") }
+    val logs = remember { mutableStateListOf("XXMI-Droid :ui ready (ARM64, 16KB ELF)") }
+
+    fun appendLog(msg: String) {
+        logs.add(0, msg)
+        if (logs.size > 30) logs.removeAt(logs.lastIndex)
+    }
+
+    val isInstalled = remember(selectedGame) {
+        runCatching {
+            context.packageManager.getPackageInfo(
+                selectedGame.packageName,
+                PackageManager.PackageInfoFlags.of(0),
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    val safLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val imported = ModStorage.importBundle(context, selectedGame.packageName, uri)
+                mods = ModStorage.listMods(context, selectedGame.packageName)
+                appendLog("Imported ${imported.displayName}.xxmivk (${imported.fileSizeBytes / 1024} KB)")
+            }.onFailure { err ->
+                containerStatus = "Error"
+                appendLog("Import failed: ${err.message}")
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = BgCanvas,
+        topBar = {
+            PersistentTopBar(
+                selectedGame = selectedGame,
+                onSelectGame = { game ->
+                    selectedGame = game
+                    appendLog("Switched target -> ${game.shortName} (${game.packageName})")
+                },
+                onImportClick = {
+                    safLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                },
+                onPlayClick = {
+                    runCatching {
+                        val manifest = ModStorage.writeActiveManifestAtomic(
+                            context,
+                            selectedGame.packageName,
+                            mods,
+                        )
+                        containerStatus = "Hook Ready"
+                        appendLog("Wrote ${manifest.name} (${mods.count { it.enabled }} enabled)")
+                        val intent = Intent(context, GameContainerActivity::class.java).apply {
+                            putExtra("target_package", selectedGame.packageName)
+                            putExtra("target_short", selectedGame.shortName)
+                            putExtra("manifest_path", manifest.absolutePath)
+                        }
+                        context.startActivity(intent)
+                    }.onFailure { err ->
+                        containerStatus = "Error"
+                        appendLog("Launch failed: ${err.message}")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Target & Container Status Card
+            Surface(
+                color = BgCard,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selectedGame.displayName,
+                            color = TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${selectedGame.packageName} • ${if (isInstalled) "Detected" else "Not Installed"}",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    StatusPill(
+                        label = containerStatus,
+                        color = when (containerStatus) {
+                            "Hook Ready", "IPC Connected" -> EmeraldSafe
+                            "Error" -> Color(0xFFEF4444)
+                            else -> AmberWarn
+                        },
+                    )
+                }
+            }
+
+            // Imported .xxmivk Bundles Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "MOD BUNDLES (${mods.size})",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                )
+                Text(
+                    text = "filesDir/xxmi/games/${selectedGame.shortName}",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+
+            // Mods List
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (mods.isEmpty()) {
+                    item {
+                        Surface(
+                            color = BgCard,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "No .xxmivk bundles imported for ${selectedGame.shortName}. Tap + above to import via SAF.",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                } else {
+                    items(mods, key = { it.modId }) { mod ->
+                        Surface(
+                            color = BgCard,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = mod.displayName,
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${mod.fileSizeBytes / 1024} KB • sha256:${mod.sha256Short}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                Switch(
+                                    checked = mod.enabled,
+                                    onCheckedChange = { checked ->
+                                        ModStorage.setModEnabled(
+                                            context,
+                                            selectedGame.packageName,
+                                            mod.modId,
+                                            checked,
+                                        )
+                                        mods = ModStorage.listMods(context, selectedGame.packageName)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = CobaltPrimary,
+                                        uncheckedTrackColor = BgElevated,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bounded XXMI-VK Log Strip
+            Surface(
+                color = BgCard,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(logs) { line ->
+                        Text(
+                            text = line,
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersistentTopBar(
+    selectedGame: GameTarget,
+    onSelectGame: (GameTarget) -> Unit,
+    onImportClick: () -> Unit,
+    onPlayClick: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.background(BgCanvas)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Game Switcher Dropdown
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BgElevated)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { menuExpanded = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = selectedGame.shortName,
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Select game",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(BgElevated),
+                ) {
+                    ModStorage.supportedGames.forEach { game ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${game.shortName} — ${game.displayName}",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onSelectGame(game)
+                            },
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // SAF Import (+)
+                IconButton(
+                    onClick = onImportClick,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BgElevated)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Import .xxmivk",
+                        tint = TextPrimary,
+                    )
+                }
+
+                // ▶ Play CTA
+                Button(
+                    onClick = onPlayClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Play",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
+    }
+}
+
+@Composable
+private fun StatusPill(label: String, color: Color) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            text = label,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
