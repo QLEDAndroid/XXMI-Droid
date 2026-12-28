@@ -19,5 +19,6 @@ diag_bundles/
 mods/
 local_mods/
 build/
+.gradle/
 _artifact/
 _bundle_tmp/
