@@ -1,7 +1,9 @@
 // Standard Zygisk API v4 header (compatible with Magisk / ZygiskNext / ReZygisk)
 #pragma once
 
+#include <cstdint>
 #include <jni.h>
+#include <sys/types.h>
 
 #define ZYGISK_API_VERSION 4
 
