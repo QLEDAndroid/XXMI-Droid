@@ -423,13 +423,64 @@ struct RuleRecord {
     uint32_t bytecode_len = 0;
 };
 
+void downscale_rgba8_if_needed(
+    std::vector<uint8_t>& pixels,
+    uint32_t& width,
+    uint32_t& height,
+    uint32_t max_dim)
+{
+    if (max_dim == 0 || (width <= max_dim && height <= max_dim) || width == 0 || height == 0) {
+        return;
+    }
+    const double scale = static_cast<double>(max_dim) / static_cast<double>(std::max(width, height));
+    const uint32_t new_w = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(width * scale)));
+    const uint32_t new_h = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(height * scale)));
+    std::vector<uint8_t> dst(static_cast<size_t>(new_w) * new_h * 4u);
+
+    for (uint32_t y = 0; y < new_h; ++y) {
+        const float src_y = (static_cast<float>(y) + 0.5f) * static_cast<float>(height) / static_cast<float>(new_h) - 0.5f;
+        const uint32_t y0 = static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(src_y)), 0, static_cast<int>(height - 1)));
+        const uint32_t y1 = std::min(y0 + 1u, height - 1u);
+        const float fy = std::clamp(src_y - static_cast<float>(y0), 0.0f, 1.0f);
+
+        for (uint32_t x = 0; x < new_w; ++x) {
+            const float src_x = (static_cast<float>(x) + 0.5f) * static_cast<float>(width) / static_cast<float>(new_w) - 0.5f;
+            const uint32_t x0 = static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(src_x)), 0, static_cast<int>(width - 1)));
+            const uint32_t x1 = std::min(x0 + 1u, width - 1u);
+            const float fx = std::clamp(src_x - static_cast<float>(x0), 0.0f, 1.0f);
+
+            const uint8_t* p00 = pixels.data() + (static_cast<size_t>(y0) * width + x0) * 4u;
+            const uint8_t* p10 = pixels.data() + (static_cast<size_t>(y0) * width + x1) * 4u;
+            const uint8_t* p01 = pixels.data() + (static_cast<size_t>(y1) * width + x0) * 4u;
+            const uint8_t* p11 = pixels.data() + (static_cast<size_t>(y1) * width + x1) * 4u;
+
+            uint8_t* out = dst.data() + (static_cast<size_t>(y) * new_w + x) * 4u;
+            for (int c = 0; c < 4; ++c) {
+                const float top = static_cast<float>(p00[c]) * (1.0f - fx) + static_cast<float>(p10[c]) * fx;
+                const float bot = static_cast<float>(p01[c]) * (1.0f - fx) + static_cast<float>(p11[c]) * fx;
+                const float val = top * (1.0f - fy) + bot * fy;
+                out[c] = static_cast<uint8_t>(std::clamp(std::lround(val), 0l, 255l));
+            }
+        }
+    }
+
+    pixels = std::move(dst);
+    width = new_w;
+    height = new_h;
+}
+
 } // namespace
 
 ConvertResult convert_mod_dir_to_xxmivk(
     const std::string& input_dir,
     const std::string& output_bundle_path,
-    const std::string& target_game)
+    const std::string& target_game,
+    bool low_ram_preset,
+    uint32_t max_tex_dim)
 {
+    if (low_ram_preset && max_tex_dim == 0) {
+        max_tex_dim = 1024u;
+    }
     ConvertResult res;
     std::error_code ec;
     const fs::path in_root(input_dir);
@@ -603,6 +654,10 @@ ConvertResult convert_mod_dir_to_xxmivk(
             rec.type = AssetType::TextureDds;
             DecodedDds dec = decode_dds_bytes(raw, sec.name + " (" + fn_it->second + ")");
             if (dec.decoded) {
+                std::vector<uint8_t>().swap(raw);
+                if (max_tex_dim > 0 && (dec.vk_format == 37u || dec.vk_format == 43u)) {
+                    downscale_rgba8_if_needed(dec.pixels, dec.width, dec.height, max_tex_dim);
+                }
                 rec.vk_format = dec.vk_format;
                 rec.width_or_stride = dec.width;
                 rec.height_or_count = dec.height;

@@ -1,0 +1,11 @@
+# XXMI-Droid ZZZ Hash-to-Asset Catalog (TSV)
+# Schema: hash	asset_path	bundle_id	asset_type	character_slot
+hash	asset_path	bundle_id	asset_type	character_slot
+0d02423a	Assets/Characters/Robin/HairBlend.buf	2837526243	SKINNING_AND_DRAW	Robin/Hair
+5004b89b	Assets/Characters/Robin/HairVertexLimitRaise.buf	2837526243	VERTEX_LIMIT_RAISE	Robin/Hair
+130fe8a9	Assets/Characters/Robin/HairIB.ib	2837526243	IB_SUBMESH	Robin/Hair
+4a39cf87	Assets/Characters/Robin/BodyBlend.buf	2837526243	SKINNING_AND_DRAW	Robin/Body
+d3aba5da	Assets/Characters/Robin/BodyVertexLimitRaise.buf	2837526243	VERTEX_LIMIT_RAISE	Robin/Body
+e7d37ae7	Assets/Characters/Robin/BodyA.ib	2837526243	IB_SUBMESH	Robin/Body
+785c2ca5	Assets/Characters/Robin/FaceIB.ib	2837526243	TEX_ONLY_SUBMESH	Robin/Face
+ce035776	Assets/Characters/Robin/HairShadow.ib	2837526243	SHADOW_PASS	Robin/HairShadow

@@ -17,4 +17,6 @@ struct ConvertResult {
 ConvertResult convert_mod_dir_to_xxmivk(
     const std::string& input_dir,
     const std::string& output_bundle_path,
-    const std::string& target_game);
+    const std::string& target_game,
+    bool low_ram_preset = false,
+    uint32_t max_tex_dim = 0);

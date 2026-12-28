@@ -106,7 +106,8 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeInitRuntime(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeConvertModDir(
     JNIEnv* env, jobject /*thiz*/,
-    jstring input_dir_jstr, jstring output_bundle_jstr, jstring target_game_jstr)
+    jstring input_dir_jstr, jstring output_bundle_jstr, jstring target_game_jstr,
+    jboolean low_ram_astc, jint max_tex_dim)
 {
     auto read_jstr = [&](jstring js) -> std::string {
         if (js == nullptr) return "";
@@ -120,8 +121,11 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeConvertModDir(
     const std::string input_dir = read_jstr(input_dir_jstr);
     const std::string output_bundle = read_jstr(output_bundle_jstr);
     const std::string target_game = read_jstr(target_game_jstr);
+    const bool low_ram = (low_ram_astc == JNI_TRUE);
+    const uint32_t max_dim = (max_tex_dim > 0) ? static_cast<uint32_t>(max_tex_dim) : 0u;
 
-    const ConvertResult cr = convert_mod_dir_to_xxmivk(input_dir, output_bundle, target_game);
+    const ConvertResult cr = convert_mod_dir_to_xxmivk(
+        input_dir, output_bundle, target_game, low_ram, max_dim);
 
     std::ostringstream oss;
     oss << "{\"ok\":" << (cr.ok ? "true" : "false")

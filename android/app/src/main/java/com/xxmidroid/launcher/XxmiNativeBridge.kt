@@ -11,5 +11,7 @@ object XxmiNativeBridge {
         inputDir: String,
         outputBundlePath: String,
         targetGame: String,
+        lowRamAstc: Boolean = false,
+        maxTexDim: Int = 0,
     ): String
 }

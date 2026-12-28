@@ -9,6 +9,8 @@ import struct
 from pathlib import Path
 from typing import Any
 
+from transpiler.catalog_loader import CatalogIndex, load_catalog
+from transpiler.ini_preset_compiler import extract_presets_from_sections
 from transpiler.texture_transcoder import transcode_texture
 
 XXMIVK_MAGIC   = 0x4B564D58  # "XMVK"
@@ -101,11 +103,16 @@ def compile_mod_to_xxmivk(
     tex_mode: str = "auto",
     max_tex_dim: int = 0,
     transcode_textures: bool = True,
+    catalog_path: Path | None = None,
+    low_ram: bool = False,
+    preset_out: Path | None = None,
 ) -> dict[str, Any]:
     mod_dir = ini_path.parent
     sections = parse_ini_sections(ini_path.read_text(encoding="utf-8", errors="replace"))
     strtab = StringTableBuilder()
     warnings: list[str] = []
+    catalog: CatalogIndex | None = load_catalog(catalog_path) if catalog_path is not None else None
+    effective_max_dim = max_tex_dim if max_tex_dim > 0 else (1024 if low_ram else 0)
 
     # 1. Variables
     var_ids: dict[str, int] = {}
@@ -154,7 +161,13 @@ def compile_mod_to_xxmivk(
                            w_or_s=stride, h_or_c=(len(raw) // stride) if stride else 0,
                            name_off=strtab.add(sec), raw=raw)
         elif transcode_textures:
-            tc = transcode_texture(fpath, mode=tex_mode, max_dim=max_tex_dim)
+            tc = transcode_texture(
+                fpath,
+                mode=tex_mode,
+                block_size="6x6" if low_ram else "4x4",
+                max_dim=effective_max_dim,
+                low_ram=low_ram,
+            )
             rec = dict(asset_id=aid, type=AT_TEX_DDS if ext == ".dds" else AT_TEX_IMG,
                        mips=tc.mip_levels, hint=0, vk_fmt=tc.vk_format,
                        w_or_s=tc.width, h_or_c=tc.height, name_off=strtab.add(sec), raw=tc.payload)
@@ -317,6 +330,29 @@ def compile_mod_to_xxmivk(
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(header + body)
+    catalog_matches: list[dict[str, Any]] = []
+    target_bundle_tags: list[str] = []
+    if catalog is not None:
+        seen_tags: set[str] = set()
+        for r in rule_records:
+            entry = catalog.lookup(r["match_hash"])
+            if entry is not None:
+                catalog_matches.append({
+                    "hash": entry.hash_hex,
+                    "asset_path": entry.asset_path,
+                    "bundle_id": entry.bundle_id,
+                    "asset_type": entry.asset_type,
+                    "character_slot": entry.character_slot,
+                })
+                if entry.bundle_id and entry.bundle_id not in seen_tags:
+                    seen_tags.add(entry.bundle_id)
+                    target_bundle_tags.append(entry.bundle_id)
+
+    preset_manifest = extract_presets_from_sections(sections, source_name=ini_path.name)
+    if preset_out is not None:
+        preset_out.parent.mkdir(parents=True, exist_ok=True)
+        preset_out.write_text(json.dumps(preset_manifest, indent=2), encoding="utf-8")
+
     return {
         "output": str(out_path),
         "bytes": len(header) + len(body),
@@ -324,6 +360,12 @@ def compile_mod_to_xxmivk(
         "vars": len(var_entries),
         "rules": len(rule_records),
         "insts": len(bytecode),
+        "low_ram": low_ram,
+        "max_tex_dim": effective_max_dim,
+        "catalog_matches": catalog_matches,
+        "target_bundle_tags": target_bundle_tags,
+        "preset_count": len(preset_manifest["presets"]),
+        "preset_manifest": preset_manifest,
         "warnings": warnings,
     }
 
@@ -335,8 +377,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--game-id", default="zzmi")
     p.add_argument("--tex-mode", choices=["auto", "astc", "rgba8"], default="auto")
     p.add_argument("--max-tex-dim", type=int, default=0)
+    p.add_argument("--low-ram", action="store_true", help="4 GB low-RAM preset (ASTC 6x6, max_dim=1024)")
+    p.add_argument("--catalog", type=Path, default=None, help="Path to TSV/JSON hash-to-asset catalog")
+    p.add_argument("--preset-out", type=Path, default=None, help="Optional path to write static preset JSON manifest")
     args = p.parse_args(argv)
-    summary = compile_mod_to_xxmivk(args.ini, args.out, args.game_id, args.tex_mode, args.max_tex_dim)
+    summary = compile_mod_to_xxmivk(
+        args.ini,
+        args.out,
+        args.game_id,
+        args.tex_mode,
+        args.max_tex_dim,
+        catalog_path=args.catalog,
+        low_ram=args.low_ram,
+        preset_out=args.preset_out,
+    )
     print(json.dumps(summary, indent=2))
     return 0
 

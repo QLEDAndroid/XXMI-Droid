@@ -133,7 +133,7 @@ object BlockEngineDiagnostic {
             "Guard=${guardStatus.state.name}"
 
         val text = buildString {
-            appendLine("=== XXMI-Droid Block Engine Diagnostic Report (v0.5.1-dev) ===")
+            appendLine("=== XXMI-Droid Block Engine Diagnostic Report (${BuildConfig.VERSION_NAME}) ===")
             appendLine("timestamp: $timestamp")
             appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
             appendLine("package: $packageName")

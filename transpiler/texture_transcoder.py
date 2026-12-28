@@ -65,7 +65,13 @@ def transcode_texture(
     block_size: str = "4x4",     # "4x4" | "6x6"
     max_dim: int = 0,            # 0 = keep native resolution
     allow_astc_hdr: bool = True,
+    low_ram: bool = False,
 ) -> TranscodedTexture:
+    if low_ram:
+        block_size = "6x6"
+        if max_dim <= 0:
+            max_dim = 1024
+
     color_space = detect_dds_colorspace(src_path) if src_path.suffix.lower() == ".dds" else (
         "srgb" if "diffuse" in src_path.name.lower() else "linear"
     )
@@ -84,29 +90,34 @@ def transcode_texture(
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_png = Path(tmp) / "in.png"
                 tmp_astc = Path(tmp) / "out.astc"
-                im.save(tmp_png, format="PNG")
-                if color_space == "srgb":
-                    flag = "-cs"
-                    vk_fmt = VK_FORMAT_ASTC_4x4_SRGB_BLOCK if block_size == "4x4" else VK_FORMAT_ASTC_6x6_SRGB_BLOCK
-                    vk_name = f"VK_FORMAT_ASTC_{block_size}_SRGB_BLOCK"
-                elif color_space == "hdr" and allow_astc_hdr and block_size == "4x4":
-                    flag = "-ch"
-                    vk_fmt = VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK
-                    vk_name = "VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK"
-                else:
-                    flag = "-cl"
-                    vk_fmt = VK_FORMAT_ASTC_4x4_UNORM_BLOCK if block_size == "4x4" else VK_FORMAT_ASTC_6x6_UNORM_BLOCK
-                    vk_name = f"VK_FORMAT_ASTC_{block_size}_UNORM_BLOCK"
+                try:
+                    im.save(tmp_png, format="PNG")
+                    if color_space == "srgb":
+                        flag = "-cs"
+                        vk_fmt = VK_FORMAT_ASTC_4x4_SRGB_BLOCK if block_size == "4x4" else VK_FORMAT_ASTC_6x6_SRGB_BLOCK
+                        vk_name = f"VK_FORMAT_ASTC_{block_size}_SRGB_BLOCK"
+                    elif color_space == "hdr" and allow_astc_hdr and block_size == "4x4":
+                        flag = "-ch"
+                        vk_fmt = VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK
+                        vk_name = "VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK"
+                    else:
+                        flag = "-cl"
+                        vk_fmt = VK_FORMAT_ASTC_4x4_UNORM_BLOCK if block_size == "4x4" else VK_FORMAT_ASTC_6x6_UNORM_BLOCK
+                        vk_name = f"VK_FORMAT_ASTC_{block_size}_UNORM_BLOCK"
 
-                subprocess.run(
-                    [astc_bin, flag, str(tmp_png), str(tmp_astc), block_size, "-medium"],
-                    check=True,
-                    capture_output=True,
-                )
-                raw_astc = tmp_astc.read_bytes()
+                    subprocess.run(
+                        [astc_bin, flag, str(tmp_png), str(tmp_astc), block_size, "-medium"],
+                        check=True,
+                        capture_output=True,
+                    )
+                    raw_astc = tmp_astc.read_bytes()
+                    payload = raw_astc[16:]
+                finally:
+                    tmp_png.unlink(missing_ok=True)
+                    tmp_astc.unlink(missing_ok=True)
                 # Strip 16-byte .astc file header -> raw ASTC blocks ready for vkCmdCopyBufferToImage
                 return TranscodedTexture(
-                    payload=raw_astc[16:],
+                    payload=payload,
                     width=w, height=h, mip_levels=1,
                     vk_format=vk_fmt, vk_format_name=vk_name,
                     color_space=color_space, backend="astcenc",

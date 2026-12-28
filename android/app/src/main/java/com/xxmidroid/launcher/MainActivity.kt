@@ -9,17 +9,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,8 +31,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -45,6 +50,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -64,17 +72,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,9 +92,11 @@ private val BgCanvas = Color(0xFF0D1017)
 private val BgCard = Color(0xFF131822)
 private val BgElevated = Color(0xFF1B2230)
 private val BorderSubtle = Color(0xFF252E3F)
-private val CobaltPrimary = Color(0xFF3B82F6)
-private val EmeraldSafe = Color(0xFF10B981)
+private val CobaltPrimary = Color(0xFF2563EB)
+private val EmeraldSafe = Color(0xFF34D399)
 private val AmberWarn = Color(0xFFF59E0B)
+private val RedError = Color(0xFFEF4444)
+private val RedText = Color(0xFFFCA5A5)
 private val TextPrimary = Color(0xFFF1F5F9)
 private val TextSecondary = Color(0xFF94A3B8)
 
@@ -121,10 +131,12 @@ private fun LauncherScreen() {
     var mods by remember(selectedGame) {
         mutableStateOf(ModStorage.listMods(context, selectedGame.packageName))
     }
-    var containerStatus by remember { mutableStateOf("Shizuku Static") }
+    var containerStatus by remember { mutableStateOf("Ready") }
     var convertingStatus by remember { mutableStateOf<String?>(null) }
     var envStatus by remember { mutableStateOf(EnvStatus(isRooted = false, zygiskActive = false)) }
     var showShizukuDialog by remember { mutableStateOf(false) }
+    var techDetailsExpanded by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val shizukuState by ShizukuBlkClient.state.collectAsState()
     var lowRamAstc by remember { mutableStateOf(ModStorage.isLowRamAstcEnabled(context)) }
     var keysPresent by remember(selectedGame) {
@@ -134,11 +146,19 @@ private fun LauncherScreen() {
         mutableStateOf<StockGuardStatus?>(null)
     }
     var lastDiagResult by remember { mutableStateOf<BlockDiagnosticResult?>(null) }
-    val logs = remember { mutableStateListOf("XXMI-Droid ${BuildConfig.VERSION_NAME} ready (Shizuku Static .blk + Zygisk Dual-Mode)") }
+    val logs = remember { mutableStateListOf("XXMI-Droid ${BuildConfig.VERSION_NAME} ready") }
 
     fun appendLog(msg: String) {
         logs.add(0, msg)
         if (logs.size > 40) logs.removeAt(logs.lastIndex)
+    }
+
+    fun showFeedback(msg: String) {
+        appendLog(msg)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg)
+        }
     }
 
     suspend fun refreshBlkEngineState(pkg: String) {
@@ -196,7 +216,7 @@ private fun LauncherScreen() {
             if (requestCode == 4040) {
                 ShizukuBlkClient.refreshState()
                 if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    appendLog("Shizuku permission granted; binding BlkFileService (UID 2000)...")
+                    appendLog("Connecting to Shizuku...")
                     scope.launch { refreshBlkEngineState(selectedGame.packageName) }
                 } else {
                     appendLog("Shizuku permission denied")
@@ -443,12 +463,21 @@ private fun LauncherScreen() {
 
     Scaffold(
         containerColor = BgCanvas,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = BgElevated,
+                    contentColor = TextPrimary,
+                )
+            }
+        },
         topBar = {
             PersistentTopBar(
                 selectedGame = selectedGame,
                 onSelectGame = { game ->
                     selectedGame = game
-                    appendLog("Switched target -> ${game.shortName} (${game.packageName})")
+                    showFeedback("Switched to ${game.displayName}")
                 },
                 onImportClick = {
                     if (convertingStatus == null) {
@@ -466,12 +495,12 @@ private fun LauncherScreen() {
                                 enabledMods,
                             )
                             withContext(Dispatchers.Main) {
-                                appendLog("Wrote ${manifest.name} (${enabledMods.count { it.enabled }} enabled)")
+                                appendLog("Prepared ${enabledMods.count { it.enabled }} active mod(s)")
                             }
                             if (!isInstalled) {
                                 withContext(Dispatchers.Main) {
-                                    containerStatus = "Hook Ready"
-                                    appendLog("${target.packageName} not installed on host; opening :game Probe")
+                                    containerStatus = "Ready"
+                                    appendLog("${target.shortName} not installed; opening Test Probe")
                                     val intent = Intent(context, GameContainerActivity::class.java).apply {
                                         putExtra("target_package", target.packageName)
                                         putExtra("target_short", target.shortName)
@@ -487,7 +516,7 @@ private fun LauncherScreen() {
 
                             if (currentEnv.isRooted && currentEnv.zygiskActive) {
                                 withContext(Dispatchers.Main) {
-                                    convertingStatus = "Staging ${target.shortName} for Zygisk..."
+                                    convertingStatus = "Preparing ${target.shortName}..."
                                 }
                                 RuntimeEnvironment.stageForZygisk(
                                     context = context,
@@ -502,8 +531,8 @@ private fun LauncherScreen() {
 
                                 withContext(Dispatchers.Main) {
                                     convertingStatus = null
-                                    containerStatus = "Hook Ready"
-                                    appendLog("Launched host ${target.packageName} via Zygisk (zero container)")
+                                    containerStatus = "Ready"
+                                    appendLog("Launching ${target.displayName} with mods")
                                     context.startActivity(hostLaunch)
                                 }
                                 return@runCatching
@@ -513,7 +542,7 @@ private fun LauncherScreen() {
                                 launchStockDirect(target, withShizukuPrep = true)
                             } else if (ShizukuBlkClient.isShizukuAvailable()) {
                                 withContext(Dispatchers.Main) {
-                                    appendLog("Requesting Shizuku permission for Static .blk Engine...")
+                                    showFeedback("Requesting Shizuku permission...")
                                     Shizuku.requestPermission(4040)
                                 }
                             } else {
@@ -525,34 +554,42 @@ private fun LauncherScreen() {
                             withContext(Dispatchers.Main) {
                                 convertingStatus = null
                                 containerStatus = "Error"
-                                appendLog("Launch failed: ${err.message}")
+                                showFeedback("Launch failed: ${err.message}")
                             }
                         }
-                    }
-                },
-                onProbeClick = {
-                    runCatching {
-                        val manifest = ModStorage.writeActiveManifestAtomic(
-                            context,
-                            selectedGame.packageName,
-                            mods,
-                        )
-                        containerStatus = "Hook Ready"
-                        appendLog("Opening :game Probe (${mods.count { it.enabled }} enabled)")
-                        val intent = Intent(context, GameContainerActivity::class.java).apply {
-                            putExtra("target_package", selectedGame.packageName)
-                            putExtra("target_short", selectedGame.shortName)
-                            putExtra("manifest_path", manifest.absolutePath)
-                        }
-                        context.startActivity(intent)
-                    }.onFailure { err ->
-                        containerStatus = "Error"
-                        appendLog("Probe failed: ${err.message}")
                     }
                 },
             )
         },
     ) { innerPadding ->
+        val activeGuard = guardStatus
+        val isZygiskReady = envStatus.isRooted && envStatus.zygiskActive
+        val isHalfWiped = activeGuard?.state == StockState.HALF_WIPED
+        val isGameUpdated = activeGuard?.state == StockState.GAME_UPDATED
+        val needsShizuku = !isZygiskReady && shizukuState !is ShizukuServiceState.Connected
+
+        val (pillLabel, pillColor) = when {
+            isHalfWiped || containerStatus == "Error" -> "Needs Repair" to RedError
+            isGameUpdated || needsShizuku -> "Action Needed" to AmberWarn
+            else -> "Ready" to EmeraldSafe
+        }
+
+        val friendlyGuardText = when (activeGuard?.state) {
+            StockState.CLEAN_STOCK -> "Original Game Files Safe"
+            StockState.MODDED_ACTIVE -> "Mods Active"
+            StockState.HALF_WIPED -> "Game Updated — Tap to Repair"
+            StockState.GAME_UPDATED -> "New Game Update Detected"
+            StockState.NO_BACKUP -> "Backup Not Created Yet"
+            StockState.UNAVAILABLE, null -> if (isZygiskReady) "Root Mode Ready" else "Waiting for Shizuku"
+        }
+
+        val friendlyShizukuText = when (shizukuState) {
+            is ShizukuServiceState.Connected -> "Connected"
+            ShizukuServiceState.Binding -> "Connecting to Shizuku..."
+            ShizukuServiceState.PermissionNeeded -> "Shizuku needs permission"
+            ShizukuServiceState.Offline -> "Shizuku not active"
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -560,41 +597,135 @@ private fun LauncherScreen() {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Target & Container Status Card
+            // Game Status & Guided Action Card
             Surface(
                 color = BgCard,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        isHalfWiped -> RedError.copy(alpha = 0.7f)
+                        isGameUpdated || needsShizuku -> AmberWarn.copy(alpha = 0.55f)
+                        else -> BorderSubtle
+                    },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedGame.displayName,
-                            color = TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "${selectedGame.packageName} • ${if (isInstalled) "Detected" else "Not Installed"}",
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedGame.displayName,
+                                color = TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (isInstalled) friendlyGuardText else "Game not installed (Test Mode available)",
+                                color = if (isHalfWiped) RedText else TextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        StatusPill(
+                            label = pillLabel,
+                            color = pillColor,
                         )
                     }
-                    StatusPill(
-                        label = containerStatus,
-                        color = when (containerStatus) {
-                            "Hook Ready", "IPC Connected" -> EmeraldSafe
-                            "Error" -> Color(0xFFEF4444)
-                            else -> AmberWarn
-                        },
-                    )
+
+                    // Guided 1-tap primary action button when action is needed
+                    if (isHalfWiped) {
+                        Button(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val svc = ShizukuBlkClient.getService(5000L)
+                                    if (svc == null) {
+                                        withContext(Dispatchers.Main) {
+                                            showFeedback("Please connect Shizuku first")
+                                        }
+                                        return@launch
+                                    }
+                                    val res = StockBlkGuard.restoreCleanStock(context, svc, selectedGame.packageName)
+                                    val updated = StockBlkGuard.inspectGuardState(context, svc, selectedGame.packageName)
+                                    withContext(Dispatchers.Main) {
+                                        guardStatus = updated
+                                        res.onSuccess { showFeedback("Original game files restored") }
+                                            .onFailure { showFeedback("Repair failed: ${it.message}") }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RedError),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp),
+                        ) {
+                            Text("Restore Original Files", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (isGameUpdated) {
+                        Button(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val svc = ShizukuBlkClient.getService(5000L)
+                                    if (svc == null) {
+                                        withContext(Dispatchers.Main) {
+                                            showFeedback("Please connect Shizuku first")
+                                        }
+                                        return@launch
+                                    }
+                                    val res = StockBlkGuard.ensureCleanStockBackup(
+                                        context,
+                                        svc,
+                                        selectedGame.packageName,
+                                        forceRecapture = true,
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        res.onSuccess { updated ->
+                                            guardStatus = updated
+                                            showFeedback("Game backup updated")
+                                        }.onFailure { err ->
+                                            showFeedback("Backup update failed: ${err.message}")
+                                        }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberWarn),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp),
+                        ) {
+                            Text("Update Backup for New Version", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (needsShizuku) {
+                        Button(
+                            onClick = {
+                                if (shizukuState == ShizukuServiceState.PermissionNeeded) {
+                                    Shizuku.requestPermission(4040)
+                                } else if (ShizukuBlkClient.isShizukuAvailable()) {
+                                    scope.launch { refreshBlkEngineState(selectedGame.packageName) }
+                                } else {
+                                    showShizukuDialog = true
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp),
+                        ) {
+                            Text("Connect Shizuku", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
 
@@ -612,7 +743,7 @@ private fun LauncherScreen() {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Root detected — install Zygisk module for zero-container launch",
+                                text = "Root detected — optional Zygisk module available",
                                 color = TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -626,84 +757,7 @@ private fun LauncherScreen() {
                         TextButton(
                             onClick = { exportZygiskLauncher.launch("xxmi-droid-zygisk.zip") },
                         ) {
-                            Text("Export Zip", color = CobaltPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            val activeGuard = guardStatus
-            if (activeGuard != null && (activeGuard.state == StockState.HALF_WIPED || activeGuard.state == StockState.GAME_UPDATED)) {
-                val isHalfWiped = activeGuard.state == StockState.HALF_WIPED
-                Surface(
-                    color = BgElevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (isHalfWiped) Color(0xFFEF4444) else AmberWarn),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isHalfWiped) "Half-Wiped State Detected" else "Game Update Detected",
-                                color = if (isHalfWiped) Color(0xFFFCA5A5) else AmberWarn,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = activeGuard.message,
-                                color = TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    val svc = ShizukuBlkClient.getService(5000L)
-                                    if (svc == null) {
-                                        withContext(Dispatchers.Main) {
-                                            appendLog("Action failed: Shizuku UID 2000 not connected")
-                                        }
-                                        return@launch
-                                    }
-                                    if (isHalfWiped) {
-                                        val res = StockBlkGuard.restoreCleanStock(context, svc, selectedGame.packageName)
-                                        val updated = StockBlkGuard.inspectGuardState(context, svc, selectedGame.packageName)
-                                        withContext(Dispatchers.Main) {
-                                            guardStatus = updated
-                                            res.onSuccess { appendLog(it) }
-                                                .onFailure { appendLog("Restore failed: ${it.message}") }
-                                        }
-                                    } else {
-                                        val res = StockBlkGuard.ensureCleanStockBackup(
-                                            context,
-                                            svc,
-                                            selectedGame.packageName,
-                                            forceRecapture = true,
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            res.onSuccess { updated ->
-                                                guardStatus = updated
-                                                appendLog("Recaptured clean stock backup (${updated.stockSha256.take(12)}…)")
-                                            }.onFailure { err ->
-                                                appendLog("Recapture failed: ${err.message}")
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                        ) {
-                            Text(
-                                text = if (isHalfWiped) "Restore Clean Stock" else "Recapture Stock Backup",
-                                color = if (isHalfWiped) Color(0xFFFCA5A5) else CobaltPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Text("Export Zip", color = EmeraldSafe, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -718,19 +772,25 @@ private fun LauncherScreen() {
                     val selected = activeTab == tab
                     Surface(
                         color = if (selected) CobaltPrimary else BgElevated,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, if (selected) CobaltPrimary else BorderSubtle),
                         modifier = Modifier
                             .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
                             .clickable { activeTab = tab },
                     ) {
-                        Text(
-                            text = tab,
-                            color = if (selected) Color.White else TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+                        ) {
+                            Text(
+                                text = tab,
+                                color = if (selected) Color.White else TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
@@ -743,7 +803,7 @@ private fun LauncherScreen() {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // 1. Shizuku & mhy1 Keys Setup Card
+                    // 1. Mod Setup & Connection Card
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
@@ -752,42 +812,39 @@ private fun LauncherScreen() {
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "SHIZUKU STATIC .BLK ENGINE",
-                                color = TextSecondary,
-                                fontSize = 11.sp,
+                                text = "Mod Setup & Connection",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            val shizukuText = when (val st = shizukuState) {
-                                is ShizukuServiceState.Connected -> "Connected (UID ${st.uid})"
-                                ShizukuServiceState.Binding -> "Binding blk_svc..."
-                                ShizukuServiceState.PermissionNeeded -> "Running (permission needed)"
-                                ShizukuServiceState.Offline -> "Not running"
-                            }
                             Text(
-                                text = "Shizuku: $shizukuText • mhy1_keys.json: ${if (keysPresent) "Ready" else "Missing"}",
-                                color = TextPrimary,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
+                                text = "Shizuku: $friendlyShizukuText • Game keys: ${if (keysPresent) "Ready" else "Not extracted yet"}",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                ) {
                                     Text(
-                                        text = "Low-RAM (4 GB) ASTC",
+                                        text = "Low-Memory Mode (Recommended for 4–6 GB RAM)",
                                         color = TextPrimary,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
-                                        text = "Prefer ASTC texture transcoding for 4 GB devices",
+                                        text = "Shrinks large textures so mods run smoothly without crashing",
                                         color = TextSecondary,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                     )
                                 }
                                 Switch(
@@ -795,7 +852,9 @@ private fun LauncherScreen() {
                                     onCheckedChange = { checked ->
                                         lowRamAstc = checked
                                         ModStorage.setLowRamAstcEnabled(context, checked)
-                                        appendLog("Low-RAM (4 GB) ASTC: ${if (checked) "ON" else "OFF"}")
+                                        showFeedback(
+                                            if (checked) "Low-Memory Mode enabled" else "Low-Memory Mode disabled",
+                                        )
                                     },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = Color.White,
@@ -804,106 +863,65 @@ private fun LauncherScreen() {
                                     ),
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = {
-                                        if (shizukuState == ShizukuServiceState.PermissionNeeded) {
-                                            Shizuku.requestPermission(4040)
-                                        } else {
-                                            scope.launch { refreshBlkEngineState(selectedGame.packageName) }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        text = if (shizukuState == ShizukuServiceState.PermissionNeeded) "Grant Shizuku" else "Refresh Shizuku",
-                                        color = TextPrimary,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            val svc = ShizukuBlkClient.getService(3000L)
-                                            val hdr = svc?.readBlockSlice(StockBlkGuard.remoteIndexPath(selectedGame.packageName), 0L, 64)
-                                            val res = runCatching {
-                                                Mhy1KeyExtractor.extractFromInstalledGame(context, selectedGame.packageName, hdr)
-                                            }.getOrElse { err ->
-                                                ExtractionResult(null, 0, 0, 0, 0, false, "Error: ${err.message}")
-                                            }
-                                            res.keys?.let { Mhy1KeyExtractor.saveKeys(context, selectedGame.packageName, it) }
-                                            withContext(Dispatchers.Main) {
-                                                keysPresent = res.keys != null || keysPresent
-                                                appendLog("KeyExtract: ${res.message} (sbox=${res.sboxCandidates}, xrefs=${res.xrefCount})")
-                                            }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("Extract Keys", color = Color.White, fontSize = 12.sp)
-                                }
-                            }
-                            TextButton(
-                                onClick = { importKeysLauncher.launch(arrayOf("application/json", "*/*")) },
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            Button(
+                                onClick = {
+                                    if (shizukuState == ShizukuServiceState.PermissionNeeded) {
+                                        Shizuku.requestPermission(4040)
+                                    } else if (ShizukuBlkClient.isShizukuAvailable()) {
+                                        scope.launch { refreshBlkEngineState(selectedGame.packageName) }
+                                        showFeedback("Checking Shizuku connection...")
+                                    } else {
+                                        showShizukuDialog = true
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
                             ) {
                                 Text(
-                                    text = "Import mhy1_keys.json (Manual Fallback)",
-                                    color = CobaltPrimary,
-                                    fontSize = 12.sp,
+                                    text = if (shizukuState is ShizukuServiceState.Connected) "Refresh Connection" else "Connect Shizuku",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
                     }
 
-                    // 2. Stock Backup & Recovery Guard Card
+                    // 2. Game Files Safety & Backup Card
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (guardStatus?.state == StockState.HALF_WIPED) Color(0xFFEF4444) else BorderSubtle,
+                            if (isHalfWiped) RedError else BorderSubtle,
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "STOCK BACKUP & RECOVERY GUARD",
-                                color = TextSecondary,
-                                fontSize = 11.sp,
+                                text = "Game Files Safety & Backup",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = guardStatus?.message ?: "Checking stock guard...",
-                                color = if (guardStatus?.state == StockState.HALF_WIPED) AmberWarn else TextPrimary,
-                                fontSize = 12.sp,
+                                text = friendlyGuardText,
+                                color = if (isHalfWiped) RedText else TextSecondary,
+                                fontSize = 13.sp,
                             )
-                            val ver = guardStatus?.resVersionPersist.orEmpty()
-                            if (ver.isNotBlank()) {
-                                Text(
-                                    text = "res_version_persist: $ver",
-                                    color = TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
                             Button(
                                 onClick = {
                                     scope.launch(Dispatchers.IO) {
                                         val svc = ShizukuBlkClient.getService(5000L)
                                         if (svc == null) {
                                             withContext(Dispatchers.Main) {
-                                                appendLog("Restore failed: Shizuku UID 2000 not connected")
+                                                showFeedback("Please connect Shizuku first")
                                             }
                                             return@launch
                                         }
@@ -911,17 +929,19 @@ private fun LauncherScreen() {
                                         val updated = StockBlkGuard.inspectGuardState(context, svc, selectedGame.packageName)
                                         withContext(Dispatchers.Main) {
                                             guardStatus = updated
-                                            res.onSuccess { msg -> appendLog(msg) }
-                                                .onFailure { err -> appendLog("Restore failed: ${err.message}") }
+                                            res.onSuccess { showFeedback("Original game files restored") }
+                                                .onFailure { err -> showFeedback("Restore failed: ${err.message}") }
                                         }
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AmberWarn),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
                             ) {
                                 Text(
-                                    text = "Restore Clean Stock ZZZ",
+                                    text = "Restore Original Files",
                                     color = Color.Black,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -930,7 +950,7 @@ private fun LauncherScreen() {
                         }
                     }
 
-                    // 3. Block Engine Diagnostic & Reports Card
+                    // 3. Diagnostics & Reports Card
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
@@ -942,33 +962,35 @@ private fun LauncherScreen() {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "DIAGNOSTICS & DEVICE HEALTH",
-                                color = TextSecondary,
-                                fontSize = 11.sp,
+                                text = "Diagnostics & Reports",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Button(
                                 onClick = {
                                     scope.launch(Dispatchers.IO) {
                                         withContext(Dispatchers.Main) {
-                                            convertingStatus = "Running Block Engine Diagnostic..."
+                                            convertingStatus = "Running Health Check..."
                                         }
                                         val res = BlockEngineDiagnostic.runAll(context, selectedGame.packageName)
                                         withContext(Dispatchers.Main) {
                                             convertingStatus = null
                                             lastDiagResult = res
-                                            appendLog(res.summaryLine)
+                                            showFeedback("Health check complete")
                                         }
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
                             ) {
                                 Text(
-                                    text = "Run Block Engine Diagnostic",
+                                    text = "Run Health Check",
                                     color = Color.White,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -976,59 +998,236 @@ private fun LauncherScreen() {
                                 Text(
                                     text = lastDiagResult!!.summaryLine,
                                     color = EmeraldSafe,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
                                 )
                                 Button(
                                     onClick = { saveBlkDiagLauncher.launch("xxmi_blk_diag.txt") },
                                     colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 44.dp),
                                 ) {
-                                    Text(
-                                        text = "Export Block Diagnostic Report",
-                                        color = TextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
+                                    Text("Export Diagnostic Report", color = TextPrimary, fontSize = 13.sp)
                                 }
                             }
                             Button(
                                 onClick = { saveReportLauncher.launch("xxmi_report.txt") },
                                 colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
+                            ) {
+                                Text("Save Hook Report", color = TextPrimary, fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    // 4. Expandable Advanced / Technical Details Accordion
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { techDetailsExpanded = !techDetailsExpanded }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Save Hook Report (xxmi_report.txt)",
+                                    text = "Advanced / Technical Details",
                                     color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (techDetailsExpanded) "Collapse" else "Expand",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.rotate(if (techDetailsExpanded) 180f else 0f),
+                                )
+                            }
+                            AnimatedVisibility(visible = techDetailsExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    HorizontalDivider(color = BorderSubtle)
+                                    val uidStr = (shizukuState as? ShizukuServiceState.Connected)?.uid?.toString() ?: "n/a"
+                                    Text(
+                                        text = "Version: ${BuildConfig.VERSION_NAME} • Package: ${selectedGame.packageName} • Shizuku UID: $uidStr",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        text = "Index: Blocks/2837526243.blk • Custom: 4294967281.blk",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    if (activeGuard != null) {
+                                        Text(
+                                            text = "State: ${activeGuard.state.name} • Stock SHA: ${activeGuard.stockSha256.take(12)} • Live SHA: ${activeGuard.liveSha256.take(12)}",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
+                                        if (activeGuard.resVersionPersist.isNotBlank()) {
+                                            Text(
+                                                text = "res_version_persist: ${activeGuard.resVersionPersist}",
+                                                color = TextSecondary,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Mod Dir: filesDir/xxmi/games/${selectedGame.packageName}/mods",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                scope.launch(Dispatchers.IO) {
+                                                    val svc = ShizukuBlkClient.getService(3000L)
+                                                    val hdr = svc?.readBlockSlice(StockBlkGuard.remoteIndexPath(selectedGame.packageName), 0L, 64)
+                                                    val res = runCatching {
+                                                        Mhy1KeyExtractor.extractFromInstalledGame(context, selectedGame.packageName, hdr)
+                                                    }.getOrElse { err ->
+                                                        ExtractionResult(null, 0, 0, 0, 0, false, "Error: ${err.message}")
+                                                    }
+                                                    res.keys?.let { Mhy1KeyExtractor.saveKeys(context, selectedGame.packageName, it) }
+                                                    withContext(Dispatchers.Main) {
+                                                        keysPresent = res.keys != null || keysPresent
+                                                        showFeedback("KeyExtract: ${res.message} (sbox=${res.sboxCandidates}, xrefs=${res.xrefCount})")
+                                                    }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Extract Keys", color = TextPrimary, fontSize = 12.sp)
+                                        }
+                                        Button(
+                                            onClick = { importKeysLauncher.launch(arrayOf("application/json", "*/*")) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Import Keys JSON", color = TextPrimary, fontSize = 12.sp)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                val manifest = ModStorage.writeActiveManifestAtomic(
+                                                    context,
+                                                    selectedGame.packageName,
+                                                    mods,
+                                                )
+                                                val intent = Intent(context, GameContainerActivity::class.java).apply {
+                                                    putExtra("target_package", selectedGame.packageName)
+                                                    putExtra("target_short", selectedGame.shortName)
+                                                    putExtra("manifest_path", manifest.absolutePath)
+                                                }
+                                                context.startActivity(intent)
+                                            }.onFailure { err ->
+                                                showFeedback("Probe failed: ${err.message}")
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Open Vulkan Test Probe", color = TextPrimary, fontSize = 12.sp)
+                                    }
+                                    if (lastDiagResult != null) {
+                                        Surface(
+                                            color = BgCanvas,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, BorderSubtle),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = lastDiagResult!!.jsonReport.toString(2),
+                                                color = TextSecondary,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.padding(8.dp),
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = BgCanvas,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, BorderSubtle),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "Recent Logs",
+                                                color = TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            logs.take(12).forEach { line ->
+                                                Text(
+                                                    text = line,
+                                                    color = TextSecondary,
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             } else {
-                // Imported .xxmivk Bundles Header
+                // Mods Tab Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "MOD BUNDLES (${mods.size})",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
+                        text = "Your Mods (${mods.size})",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
                     )
-                    Text(
-                        text = "filesDir/xxmi/games/${selectedGame.shortName}",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    TextButton(
+                        onClick = {
+                            if (convertingStatus == null) {
+                                safLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            }
+                        },
+                    ) {
+                        Text("+ Import Mod", color = CobaltPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 if (convertingStatus != null) {
@@ -1043,7 +1242,7 @@ private fun LauncherScreen() {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = convertingStatus ?: "Converting...",
+                                text = convertingStatus ?: "Importing...",
                                 color = TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1060,7 +1259,7 @@ private fun LauncherScreen() {
                 // Mods List
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (mods.isEmpty()) {
                         item {
@@ -1070,12 +1269,36 @@ private fun LauncherScreen() {
                                 border = BorderStroke(1.dp, BorderSubtle),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = "No mods imported for ${selectedGame.shortName}. Tap + above to import a PC mod .zip or .xxmivk bundle.",
-                                    color = TextSecondary,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(16.dp),
-                                )
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = "No mods added yet for ${selectedGame.displayName}.",
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Import a PC mod .zip or converted .xxmivk file to get started.",
+                                        color = TextSecondary,
+                                        fontSize = 13.sp,
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (convertingStatus == null) {
+                                                safLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 44.dp),
+                                    ) {
+                                        Text("Import Mod", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -1091,115 +1314,160 @@ private fun LauncherScreen() {
                             Surface(
                                 color = BgCard,
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, BorderSubtle),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (mod.enabled) CobaltPrimary.copy(alpha = 0.45f) else BorderSubtle,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    if (previewBitmap != null) {
-                                        Image(
-                                            bitmap = previewBitmap,
-                                            contentDescription = "${mod.displayName} preview",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp)),
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        if (previewBitmap != null) {
+                                            Image(
+                                                bitmap = previewBitmap,
+                                                contentDescription = "${mod.displayName} preview",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp)),
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = mod.displayName,
+                                                    color = TextPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (mod.warningCount > 0) {
+                                                    Text(
+                                                        text = "${mod.warningCount} warn",
+                                                        color = AmberWarn,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(AmberWarn.copy(alpha = 0.15f))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            val sizeLabel = "${(mod.fileSizeBytes / 1024).coerceAtLeast(1)} KB"
+                                            val statusSubtitle = if (mod.enabled) {
+                                                "Active • Preset: ${mod.selectedVariant} • $sizeLabel"
+                                            } else {
+                                                "Paused • Tap to enable • $sizeLabel"
+                                            }
                                             Text(
-                                                text = mod.displayName,
-                                                color = TextPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                text = statusSubtitle,
+                                                color = if (mod.enabled) EmeraldSafe else TextSecondary,
+                                                fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable {
+                                                        val next = !mod.enabled
+                                                        ModStorage.setModEnabled(
+                                                            context,
+                                                            selectedGame.packageName,
+                                                            mod.modId,
+                                                            next,
+                                                        )
+                                                        mods = ModStorage.listMods(context, selectedGame.packageName)
+                                                        showFeedback(
+                                                            if (next) "Enabled ${mod.displayName}" else "Paused ${mod.displayName}",
+                                                        )
+                                                    }
+                                                    .padding(vertical = 2.dp),
                                             )
-                                            if (mod.warningCount > 0) {
-                                                Text(
-                                                    text = "${mod.warningCount} warn",
-                                                    color = AmberWarn,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(AmberWarn.copy(alpha = 0.15f))
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        }
+                                        Switch(
+                                            checked = mod.enabled,
+                                            onCheckedChange = { checked ->
+                                                ModStorage.setModEnabled(
+                                                    context,
+                                                    selectedGame.packageName,
+                                                    mod.modId,
+                                                    checked,
                                                 )
-                                            }
-                                        }
-                                        val metaLine = if (mod.assetCount > 0 || mod.ruleCount > 0 || mod.varCount > 0) {
-                                            "${mod.fileSizeBytes / 1024} KB • ${mod.assetCount} assets • ${mod.ruleCount} rules • ${mod.varCount} \$vars"
-                                        } else {
-                                            "${mod.fileSizeBytes / 1024} KB • sha256:${mod.sha256Short}"
-                                        }
-                                        Text(
-                                            text = metaLine,
-                                            color = TextSecondary,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                                mods = ModStorage.listMods(context, selectedGame.packageName)
+                                                showFeedback(
+                                                    if (checked) "Enabled ${mod.displayName}" else "Paused ${mod.displayName}",
+                                                )
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = Color.White,
+                                                checkedTrackColor = CobaltPrimary,
+                                                uncheckedTrackColor = BgElevated,
+                                            ),
                                         )
                                     }
-                                    Switch(
-                                        checked = mod.enabled,
-                                        onCheckedChange = { checked ->
-                                            ModStorage.setModEnabled(
-                                                context,
-                                                selectedGame.packageName,
-                                                mod.modId,
-                                                checked,
-                                            )
-                                            mods = ModStorage.listMods(context, selectedGame.packageName)
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.White,
-                                            checkedTrackColor = CobaltPrimary,
-                                            uncheckedTrackColor = BgElevated,
-                                        ),
-                                    )
+
+                                    if (mod.availableVariants.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            mod.availableVariants.forEach { variant ->
+                                                val isSelected = mod.selectedVariant.equals(variant, ignoreCase = true)
+                                                Surface(
+                                                    color = if (isSelected) CobaltPrimary else BgElevated,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (isSelected) CobaltPrimary else BorderSubtle,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 36.dp)
+                                                        .clickable {
+                                                            ModStorage.setStaticModMetadata(
+                                                                context,
+                                                                selectedGame.packageName,
+                                                                mod.modId,
+                                                                selectedVariant = variant,
+                                                            )
+                                                            mods = ModStorage.listMods(context, selectedGame.packageName)
+                                                            showFeedback("Preset '$variant' selected for ${mod.displayName}")
+                                                        },
+                                                ) {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = variant,
+                                                            color = if (isSelected) Color.White else TextSecondary,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // Bounded XXMI-VK Log Strip
-            Surface(
-                color = BgCard,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(110.dp),
-            ) {
-                LazyColumn(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(logs) { line ->
-                        Text(
-                            text = line,
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
@@ -1213,7 +1481,6 @@ private fun PersistentTopBar(
     onSelectGame: (GameTarget) -> Unit,
     onImportClick: () -> Unit,
     onPlayClick: () -> Unit,
-    onProbeClick: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -1282,33 +1549,15 @@ private fun PersistentTopBar(
                 IconButton(
                     onClick = onImportClick,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(42.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(BgElevated)
                         .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = "Import .zip or .xxmivk",
+                        contentDescription = "Import Mod",
                         tint = TextPrimary,
-                    )
-                }
-
-                // Compact Probe CTA
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BgElevated)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { onProbeClick() }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Probe",
-                        color = TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
                     )
                 }
 

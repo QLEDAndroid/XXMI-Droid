@@ -33,8 +33,9 @@ data class ImportedMod(
     val warningCount: Int = 0,
     val previewFile: File? = null,
     val staticEnabled: Boolean = false,
-    val selectedVariant: String = "default",
+    val selectedVariant: String = "Default",
     val targetBundleTags: List<String> = emptyList(),
+    val availableVariants: List<String> = emptyList(),
 )
 
 object ModStorage {
@@ -84,6 +85,36 @@ object ModStorage {
                     tagsArr.optString(idx, "").takeIf { it.isNotBlank() }
                 }
             } else emptyList()
+            val varsCount = meta?.optInt("vars", 0) ?: 0
+            val presetsFile = File(modDir, "presets.json")
+            val variants = buildList {
+                if (presetsFile.exists()) {
+                    val pJson = runCatching { JSONObject(presetsFile.readText()) }.getOrNull()
+                    val pArr = pJson?.optJSONArray("presets")
+                    if (pArr != null) {
+                        for (i in 0 until pArr.length()) {
+                            val lbl = pArr.optJSONObject(i)?.optString("label", "").orEmpty()
+                            if (lbl.isNotBlank()) add(lbl)
+                        }
+                    }
+                }
+                if (isEmpty()) {
+                    val vArr = meta?.optJSONArray("available_variants")
+                    if (vArr != null) {
+                        for (i in 0 until vArr.length()) {
+                            val v = vArr.optString(i, "")
+                            if (v.isNotBlank()) add(v)
+                        }
+                    }
+                }
+                if (isEmpty()) {
+                    add("Default")
+                    if (varsCount > 0) {
+                        add("Variant 1")
+                        add("Variant 2")
+                    }
+                }
+            }
             ImportedMod(
                 modId = modDir.name,
                 displayName = meta?.optString("display_name", modDir.name) ?: modDir.name,
@@ -93,13 +124,14 @@ object ModStorage {
                 bundleFile = bundle,
                 assetCount = meta?.optInt("assets", 0) ?: 0,
                 ruleCount = meta?.optInt("rules", 0) ?: 0,
-                varCount = meta?.optInt("vars", 0) ?: 0,
+                varCount = varsCount,
                 texturesDecoded = meta?.optInt("textures_decoded", 0) ?: 0,
                 warningCount = meta?.optInt("warnings_count", 0) ?: 0,
                 previewFile = preview,
                 staticEnabled = meta?.optBoolean("static_enabled", false) ?: false,
-                selectedVariant = meta?.optString("selected_variant", "default") ?: "default",
+                selectedVariant = meta?.optString("selected_variant", "Default") ?: "Default",
                 targetBundleTags = tags,
+                availableVariants = variants,
             )
         }.sortedBy { it.displayName.lowercase() }
     }
@@ -227,10 +259,13 @@ object ModStorage {
             val destFile = File(modDir, "bundle.xxmivk")
 
             val targetGame = gameShortName.lowercase().replace(" ", "_")
+            val lowRamMode = isLowRamAstcEnabled(context)
             val resRaw = XxmiNativeBridge.nativeConvertModDir(
                 tmpDir.absolutePath,
                 destFile.absolutePath,
                 targetGame,
+                lowRamMode,
+                if (lowRamMode) 1024 else 0,
             )
             val resJson = JSONObject(resRaw)
             if (!resJson.optBoolean("ok", false)) {
