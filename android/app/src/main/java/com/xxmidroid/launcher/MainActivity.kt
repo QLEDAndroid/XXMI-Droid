@@ -580,7 +580,7 @@ private fun LauncherScreen() {
             StockState.HALF_WIPED -> "Game Updated — Tap to Repair"
             StockState.GAME_UPDATED -> "New Game Update Detected"
             StockState.NO_BACKUP -> "Backup Not Created Yet"
-            StockState.UNAVAILABLE, null -> if (isZygiskReady) "Root Mode Ready" else "Waiting for Shizuku"
+            null -> if (isZygiskReady) "Root Mode Ready" else "Waiting for Shizuku"
         }
 
         val friendlyShizukuText = when (shizukuState) {
