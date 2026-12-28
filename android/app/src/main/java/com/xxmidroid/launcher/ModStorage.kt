@@ -1,7 +1,10 @@
 package com.xxmidroid.launcher
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +20,16 @@ data class GameTarget(
     val shortName: String,
     val displayName: String,
     val packageName: String,
+    val uiLabel: String = shortName,
+)
+
+data class ModLoadout(
+    val id: String,
+    val name: String,
+    val enabledModIds: List<String>,
+    val selectedPresetsByModId: Map<String, String>,
+    val updatedAtMs: Long,
+    val isBuiltIn: Boolean = false,
 )
 
 data class ImportedMod(
@@ -41,12 +54,14 @@ data class ImportedMod(
 object ModStorage {
     private const val PREFS_NAME = "xxmi_prefs"
     private const val KEY_LOW_RAM_ASTC = "low_ram_4gb_astc"
+    const val CLEAN_STOCK_LOADOUT_ID = "__clean_stock__"
 
     val supportedGames = listOf(
-        GameTarget("ZZMI", "Zenless Zone Zero", "com.HoYoverse.Nap"),
-        GameTarget("GIMI", "Genshin Impact", "com.miHoYo.GenshinImpact"),
-        GameTarget("SRMI", "Honkai: Star Rail", "com.HoYoverse.hkrpgoversea"),
-        GameTarget("Test APK", "XXMI Vulkan Test", "com.xxmidroid.vktest"),
+        GameTarget("ZZMI", "Zenless Zone Zero", "com.HoYoverse.Nap", uiLabel = "ZZZ"),
+        GameTarget("GIMI", "Genshin Impact", "com.miHoYo.GenshinImpact", uiLabel = "GI"),
+        GameTarget("SRMI", "Honkai: Star Rail", "com.HoYoverse.hkrpgoversea", uiLabel = "HSR"),
+        GameTarget("WWMI", "Wuthering Waves", "com.kurogame.wutheringwaves.global", uiLabel = "WuWa"),
+        GameTarget("Test APK", "XXMI Vulkan Test", "com.xxmidroid.vktest", uiLabel = "Test"),
     )
 
     fun isLowRamAstcEnabled(context: Context): Boolean =
@@ -76,7 +91,7 @@ object ModStorage {
             val meta = if (metaFile.exists()) {
                 runCatching { JSONObject(metaFile.readText()) }.getOrNull()
             } else null
-            val preview = listOf("preview.png", "preview.jpg", "preview.jpeg", "preview.webp")
+            val preview = listOf("thumb.webp", "preview.png", "preview.jpg", "preview.jpeg", "preview.webp")
                 .map { File(modDir, it) }
                 .firstOrNull { it.exists() && it.isFile }
             val tagsArr = meta?.optJSONArray("target_bundle_tags")
@@ -423,6 +438,262 @@ object ModStorage {
             tmpFile.delete()
         }
         return finalFile
+    }
+
+    fun setModsEnabled(context: Context, packageName: String, modIds: Set<String>, enabled: Boolean) {
+        modIds.forEach { modId ->
+            setModEnabled(context, packageName, modId, enabled)
+        }
+    }
+
+    fun saveCustomPreviewThumbnail(
+        context: Context,
+        packageName: String,
+        modId: String,
+        imageUri: Uri,
+    ): File {
+        val modDir = File(modsDir(context, packageName), modId).apply { mkdirs() }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(imageUri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, boundsOpts)
+        } ?: error("Unable to read selected image")
+
+        val maxDim = 384
+        var sampleSize = 1
+        val rawW = boundsOpts.outWidth.coerceAtLeast(1)
+        val rawH = boundsOpts.outHeight.coerceAtLeast(1)
+        while ((rawW / sampleSize) > maxDim * 2 || (rawH / sampleSize) > maxDim * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = context.contentResolver.openInputStream(imageUri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, decodeOpts)
+        } ?: error("Unable to decode selected image")
+
+        val scale = minOf(
+            1f,
+            maxDim.toFloat() / decoded.width.coerceAtLeast(1),
+            maxDim.toFloat() / decoded.height.coerceAtLeast(1),
+        )
+        val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        val tmpFile = File(modDir, "thumb.webp.tmp")
+        val finalFile = File(modDir, "thumb.webp")
+        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                if (!scaled.compress(format, 85, fos)) {
+                    error("Failed to compress thumbnail as WebP")
+                }
+                fos.fd.sync()
+            }
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } finally {
+            if (!scaled.isRecycled) scaled.recycle()
+        }
+        return finalFile
+    }
+
+    fun extractModFilterTags(mod: ImportedMod): List<String> {
+        val tags = linkedSetOf<String>()
+        mod.targetBundleTags.forEach { raw ->
+            val cleaned = raw.trim()
+            if (cleaned.isNotEmpty()) {
+                val parts = cleaned.split("/", ":", "|").map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.isNotEmpty()) {
+                    tags.add(parts.first())
+                }
+                if (parts.size > 1) {
+                    tags.add(cleaned)
+                }
+            }
+        }
+        return tags.toList()
+    }
+
+    private fun loadoutsFile(context: Context, packageName: String): File =
+        File(gameDir(context, packageName), "loadouts.json")
+
+    fun cleanStockLoadout(): ModLoadout = ModLoadout(
+        id = CLEAN_STOCK_LOADOUT_ID,
+        name = "Clean Stock (All Off)",
+        enabledModIds = emptyList(),
+        selectedPresetsByModId = emptyMap(),
+        updatedAtMs = 0L,
+        isBuiltIn = true,
+    )
+
+    fun listLoadouts(context: Context, packageName: String): List<ModLoadout> {
+        val file = loadoutsFile(context, packageName)
+        val saved = if (!file.exists()) {
+            emptyList()
+        } else {
+            runCatching {
+                val root = JSONObject(file.readText())
+                val arr = root.optJSONArray("loadouts") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").ifBlank { continue }
+                        val name = obj.optString("name", "").ifBlank { continue }
+                        val enabledArr = obj.optJSONArray("enabledModIds") ?: JSONArray()
+                        val enabledIds = (0 until enabledArr.length()).mapNotNull { idx ->
+                            enabledArr.optString(idx, "").takeIf { it.isNotBlank() }
+                        }
+                        val presetsObj = obj.optJSONObject("selectedPresetsByModId") ?: JSONObject()
+                        val presetsMap = buildMap {
+                            val keys = presetsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = presetsObj.optString(k, "")
+                                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                            }
+                        }
+                        add(
+                            ModLoadout(
+                                id = id,
+                                name = name,
+                                enabledModIds = enabledIds,
+                                selectedPresetsByModId = presetsMap,
+                                updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                                isBuiltIn = false,
+                            ),
+                        )
+                    }
+                }
+            }.getOrElse { emptyList() }
+        }
+        return listOf(cleanStockLoadout()) + saved.sortedByDescending { it.updatedAtMs }
+    }
+
+    fun saveLoadout(
+        context: Context,
+        packageName: String,
+        name: String,
+        mods: List<ImportedMod>,
+        existingId: String? = null,
+    ): ModLoadout {
+        val cleanName = name.trim().ifBlank { "Custom Loadout" }
+        val current = listLoadouts(context, packageName).filter { !it.isBuiltIn }.toMutableList()
+        val id = existingId?.takeIf { it != CLEAN_STOCK_LOADOUT_ID }
+            ?: "loadout_${UUID.randomUUID().toString().take(8)}"
+        val entry = ModLoadout(
+            id = id,
+            name = cleanName,
+            enabledModIds = mods.filter { it.enabled }.map { it.modId },
+            selectedPresetsByModId = mods.associate { it.modId to it.selectedVariant },
+            updatedAtMs = System.currentTimeMillis(),
+            isBuiltIn = false,
+        )
+        current.removeAll { it.id == id }
+        current.add(0, entry)
+        writeLoadoutsAtomic(context, packageName, current)
+        return entry
+    }
+
+    fun renameLoadout(
+        context: Context,
+        packageName: String,
+        loadoutId: String,
+        newName: String,
+    ): Boolean {
+        if (loadoutId == CLEAN_STOCK_LOADOUT_ID) return false
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return false
+        val current = listLoadouts(context, packageName).filter { !it.isBuiltIn }.toMutableList()
+        val idx = current.indexOfFirst { it.id == loadoutId }
+        if (idx < 0) return false
+        current[idx] = current[idx].copy(
+            name = cleanName,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        writeLoadoutsAtomic(context, packageName, current)
+        return true
+    }
+
+    fun deleteLoadout(
+        context: Context,
+        packageName: String,
+        loadoutId: String,
+    ): Boolean {
+        if (loadoutId == CLEAN_STOCK_LOADOUT_ID) return false
+        val current = listLoadouts(context, packageName).filter { !it.isBuiltIn }.toMutableList()
+        val removed = current.removeAll { it.id == loadoutId }
+        if (removed) {
+            writeLoadoutsAtomic(context, packageName, current)
+        }
+        return removed
+    }
+
+    fun applyLoadout(
+        context: Context,
+        packageName: String,
+        loadout: ModLoadout,
+    ): List<ImportedMod> {
+        val allMods = listMods(context, packageName)
+        val enabledSet = loadout.enabledModIds.toSet()
+        allMods.forEach { mod ->
+            val shouldEnable = mod.modId in enabledSet
+            val preset = loadout.selectedPresetsByModId[mod.modId]
+            setModEnabled(context, packageName, mod.modId, shouldEnable)
+            if (!preset.isNullOrBlank()) {
+                setStaticModMetadata(context, packageName, mod.modId, selectedVariant = preset)
+            }
+        }
+        return listMods(context, packageName)
+    }
+
+    private fun writeLoadoutsAtomic(
+        context: Context,
+        packageName: String,
+        loadouts: List<ModLoadout>,
+    ) {
+        val gDir = gameDir(context, packageName)
+        val tmpFile = File(gDir, "loadouts.json.tmp")
+        val finalFile = loadoutsFile(context, packageName)
+        val arr = JSONArray()
+        loadouts.forEach { l ->
+            val enabledArr = JSONArray()
+            l.enabledModIds.forEach { enabledArr.put(it) }
+            val presetsObj = JSONObject()
+            l.selectedPresetsByModId.forEach { (k, v) -> presetsObj.put(k, v) }
+            arr.put(
+                JSONObject()
+                    .put("id", l.id)
+                    .put("name", l.name)
+                    .put("enabledModIds", enabledArr)
+                    .put("selectedPresetsByModId", presetsObj)
+                    .put("updatedAtMs", l.updatedAtMs),
+            )
+        }
+        val root = JSONObject()
+            .put("schema_version", 1)
+            .put("loadouts", arr)
+        FileOutputStream(tmpFile).use { fos ->
+            fos.write(root.toString(2).toByteArray(Charsets.UTF_8))
+            fos.fd.sync()
+        }
+        if (!tmpFile.renameTo(finalFile)) {
+            tmpFile.copyTo(finalFile, overwrite = true)
+            tmpFile.delete()
+        }
     }
 
     private fun resolveDisplayName(context: Context, uri: Uri): String {

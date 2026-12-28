@@ -17,8 +17,8 @@ Design specification for the XXMI-Droid launcher (`com.xxmidroid.launcher`), Dua
 ## 2. Launcher Screen Map & Responsive Tablet Layout
 
 1. **Persistent Top Bar**:
-   - Game switcher dropdown (`ZZMI`, `GIMI`, `SRMI`, `Test APK`)
-   - `+` (`Import Mod` via SAF `.zip` or `.xxmivk`) and primary **`Play`** CTA
+   - Visual game switcher tiles (`ZZZ`, `GI`, `HSR`, `WuWa`, `Test`) with live active mod count badges
+   - `+` (`Import Mod` via SAF `.zip` or `.xxmivk`) and primary **`Play`** CTA (runs `PreLaunchInspector` health, stock-guard, Shizuku, and slot-conflict checks before launch)
 2. **Game Status & Guided Action Card**:
    - Color-coded status pill: **Ready** (Green), **Action Needed** (Amber), **Needs Repair** (Red).
    - Plain-language status copy: `Original Game Files Safe`, `Mods Active`, `Game Updated — Tap to Repair`, `New Game Update Detected`, `Connecting to Shizuku...`.
@@ -26,10 +26,13 @@ Design specification for the XXMI-Droid launcher (`com.xxmidroid.launcher`), Dua
 3. **Segmented Tab Bar (`Mods` | `Health`)**:
    - Full width on phones; constrained to a compact `360.dp` segmented pill on tablets (`screenWidthDp >= 600`, e.g., Xiaomi Pad 6 landscape).
 4. **Mods Tab (Responsive 1-Col Phone / 2-Col Tablet Grid)**:
+   - **Loadouts Chip Bar**: 1-tap switching between `Clean Stock (All Off)` and user-saved loadouts (`loadouts.json`), plus `+ Save`, rename, and delete.
+   - **Search & Character/Slot Filter Chips**: Live search bar + `All`, `Active`, and auto-derived character/slot tags.
+   - **First-Time Onboarding**: 3-step interactive onboarding card when 0 mods are imported (`Connect Shizuku` → `Import Your First Mod` → `Pick Preset & Play`).
    - Uses `LazyVerticalGrid(GridCells.Fixed(2))` when `screenWidthDp >= 600`, `1` column on narrow phones.
-   - Interactive mod cards with preview thumbnail, human-readable size (`MB` when `>= 1024 KB`, else `KB`), clickable status subtitle, enable `Switch`, scrollable static preset/variant chips (from `presets.json` / `meta.json`), snackbar feedback, and **slot-conflict warnings** when two enabled mods target the same character slot.
+   - Interactive mod cards with tappable thumbnail slot (saves custom image as `thumb.webp`), human-readable size (`MB` when `>= 1024 KB`, else `KB`), clickable status subtitle, enable `Switch`, scrollable static preset/variant chips (from `presets.json` / `meta.json`), snackbar feedback, and **slot-conflict warnings** when two enabled mods target the same character slot.
 5. **Health Tab & Expandable Advanced Diagnostics Drawer**:
-   - **Mod Setup & Connection**: Shizuku status, game key readiness, and **`Low-Memory Mode (Recommended for 4–6 GB RAM)`** toggle (wires `lowRamAstc` + `maxTexDim=1024` into native conversion).
+   - **Mod Setup & Connection**: Shizuku status, game key readiness, **`Low-Memory Mode (Recommended for 4–6 GB RAM)`** toggle, and **OTA Asset Catalog** (`CatalogUpdater` status, update badge, and `Check Catalog Update` button).
    - **Game Files Safety & Backup**: Plain-language stock guard status + 1-tap `Restore Original Files`.
    - **Diagnostics & Reports**: `Run Health Check` (`BlockEngineDiagnostic` using `BuildConfig.VERSION_NAME`), `Export Diagnostic Report`, `Save Hook Report`.
    - **Advanced / Technical Details (Expandable Accordion)**: Collapsed by default; exposes package name, Shizuku UID, SHA-256 hashes, `res_version_persist`, `.blk` paths, `Extract Keys`, `Import Keys JSON`, `Open Vulkan Test Probe`, diagnostic JSON, and bounded activity logs.
@@ -41,6 +44,9 @@ Design specification for the XXMI-Droid launcher (`com.xxmidroid.launcher`), Dua
 └── games/
     └── <package_name>/                # e.g., com.HoYoverse.Nap
         ├── active_manifest.json       # Atomically written (tmp -> fsync -> rename)
+        ├── loadouts.json              # Per-game saved Mod Loadouts
+        ├── catalog.tsv                # OTA-updated zzz_catalog.tsv (atomic swap)
+        ├── catalog_meta.json          # Catalog entry count, SHA-256, updated_at_ms
         ├── stock_2837526243.blk       # Clean stock backup managed by StockBlkGuard
         ├── guard_state.json           # Stock SHA-256 + res_version_persist snapshot
         ├── mhy1_keys.json             # Extracted or user-imported mhy1 key tables
@@ -49,7 +55,8 @@ Design specification for the XXMI-Droid launcher (`com.xxmidroid.launcher`), Dua
                 ├── bundle.xxmivk      # 16-byte aligned binary mmap'd by libxxmi_vk.so
                 ├── meta.json          # Display name, SHA-256, selected_variant, target_bundle_tags
                 ├── presets.json       # Optional compiled static [Key*] preset manifest
-                └── preview.*          # Optional card preview thumbnail
+                ├── thumb.webp         # Optional user-picked custom thumbnail (384px WebP)
+                └── preview.*          # Optional bundled card preview thumbnail
 ```
 
 ## 4. `@xxmi_droid_ipc` Socket Protocol (Zygisk / Test Probe)

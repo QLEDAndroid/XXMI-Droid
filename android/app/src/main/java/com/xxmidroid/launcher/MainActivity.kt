@@ -10,6 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,18 +44,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -136,6 +145,20 @@ private fun LauncherScreen() {
     var mods by remember(selectedGame) {
         mutableStateOf(ModStorage.listMods(context, selectedGame.packageName))
     }
+    var loadouts by remember(selectedGame) {
+        mutableStateOf(ModStorage.listLoadouts(context, selectedGame.packageName))
+    }
+    var activeLoadoutId by remember(selectedGame) { mutableStateOf<String?>(null) }
+    var showSaveLoadoutDialog by remember { mutableStateOf(false) }
+    var manageLoadoutTarget by remember { mutableStateOf<ModLoadout?>(null) }
+    var searchQuery by remember(selectedGame) { mutableStateOf("") }
+    var selectedFilterTag by remember(selectedGame) { mutableStateOf("All") }
+    var pendingThumbModId by remember { mutableStateOf<String?>(null) }
+    var catalogStatus by remember(selectedGame) {
+        mutableStateOf(CatalogUpdater.getStatus(context, selectedGame.packageName))
+    }
+    var checkingCatalog by remember { mutableStateOf(false) }
+    var launchCheckReport by remember { mutableStateOf<LaunchCheckReport?>(null) }
     var containerStatus by remember { mutableStateOf("Ready") }
     var convertingStatus by remember { mutableStateOf<String?>(null) }
     var envStatus by remember { mutableStateOf(EnvStatus(isRooted = false, zygiskActive = false)) }
@@ -152,6 +175,17 @@ private fun LauncherScreen() {
     }
     var lastDiagResult by remember { mutableStateOf<BlockDiagnosticResult?>(null) }
     val logs = remember { mutableStateListOf("XXMI-Droid ${BuildConfig.VERSION_NAME} ready") }
+
+    val activeCountsByPkg = remember(selectedGame, mods) {
+        ModStorage.supportedGames.associate { game ->
+            val count = if (game.packageName == selectedGame.packageName) {
+                mods.count { it.enabled }
+            } else {
+                ModStorage.listMods(context, game.packageName).count { it.enabled }
+            }
+            game.packageName to count
+        }
+    }
 
     fun appendLog(msg: String) {
         logs.add(0, msg)
@@ -208,6 +242,10 @@ private fun LauncherScreen() {
             }
         }
         refreshBlkEngineState(selectedGame.packageName)
+        CatalogUpdater.checkAndUpdate(context, selectedGame.packageName, applyUpdate = false)
+            .onSuccess { res ->
+                catalogStatus = res.status
+            }
     }
 
     LaunchedEffect(shizukuState, selectedGame) {
@@ -422,17 +460,115 @@ private fun LauncherScreen() {
         }
     }
 
+    val thumbPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val modId = pendingThumbModId
+        pendingThumbModId = null
+        if (uri != null && modId != null) {
+            val targetPkg = selectedGame.packageName
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    ModStorage.saveCustomPreviewThumbnail(context, targetPkg, modId, uri)
+                    val refreshed = ModStorage.listMods(context, targetPkg)
+                    withContext(Dispatchers.Main) {
+                        mods = refreshed
+                        showFeedback("Thumbnail updated")
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        showFeedback("Could not update thumbnail: ${err.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun executeLaunch(target: GameTarget, currentMods: List<ImportedMod>) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val manifest = ModStorage.writeActiveManifestAtomic(
+                    context,
+                    target.packageName,
+                    currentMods,
+                )
+                withContext(Dispatchers.Main) {
+                    appendLog("Prepared ${currentMods.count { it.enabled }} active mod(s)")
+                }
+                if (!isInstalled) {
+                    withContext(Dispatchers.Main) {
+                        containerStatus = "Ready"
+                        appendLog("${target.shortName} not installed; opening Test Probe")
+                        val intent = Intent(context, GameContainerActivity::class.java).apply {
+                            putExtra("target_package", target.packageName)
+                            putExtra("target_short", target.shortName)
+                            putExtra("manifest_path", manifest.absolutePath)
+                        }
+                        context.startActivity(intent)
+                    }
+                    return@runCatching
+                }
+
+                val currentEnv = RuntimeEnvironment.detect()
+                withContext(Dispatchers.Main) { envStatus = currentEnv }
+
+                if (currentEnv.isRooted && currentEnv.zygiskActive) {
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = "Preparing ${target.shortName}..."
+                    }
+                    RuntimeEnvironment.stageForZygisk(
+                        context = context,
+                        packageName = target.packageName,
+                        manifestFile = manifest,
+                        enabledMods = currentMods,
+                    ).getOrThrow()
+
+                    val hostLaunch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+                        ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        ?: error("No launch intent for ${target.packageName}")
+
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = null
+                        containerStatus = "Ready"
+                        appendLog("Launching ${target.displayName} with mods")
+                        context.startActivity(hostLaunch)
+                    }
+                    return@runCatching
+                }
+
+                if (ShizukuBlkClient.hasShizukuPermission()) {
+                    launchStockDirect(target, withShizukuPrep = true)
+                } else if (ShizukuBlkClient.isShizukuAvailable()) {
+                    withContext(Dispatchers.Main) {
+                        showFeedback("Requesting Shizuku permission...")
+                        Shizuku.requestPermission(4040)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        showShizukuDialog = true
+                    }
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    convertingStatus = null
+                    containerStatus = "Error"
+                    showFeedback("Launch failed: ${err.message}")
+                }
+            }
+        }
+    }
+
     if (showShizukuDialog) {
         AlertDialog(
             onDismissRequest = { showShizukuDialog = false },
             containerColor = BgCard,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
-            title = { Text("Shizuku Required for Static .blk") },
+            title = { Text("Shizuku Needed for Mods") },
             text = {
                 Text(
-                    "Shizuku is not running. Start Shizuku (UID 2000) to enable Static .blk patching " +
-                        "and Stock Backup/Restore, or launch stock ${selectedGame.shortName} directly.",
+                    "Shizuku is not running yet. Open Shizuku to enable mods and file protection, " +
+                        "or launch ${selectedGame.displayName} without mods.",
                     fontSize = 13.sp,
                 )
             },
@@ -450,7 +586,7 @@ private fun LauncherScreen() {
                         }
                     },
                 ) {
-                    Text("Open Shizuku", color = CobaltPrimary)
+                    Text("Connect Shizuku", color = CobaltPrimary)
                 }
             },
             dismissButton = {
@@ -460,7 +596,278 @@ private fun LauncherScreen() {
                         launchStockDirect(selectedGame, withShizukuPrep = false)
                     },
                 ) {
-                    Text("Launch Stock", color = AmberWarn)
+                    Text("Launch Stock Game", color = AmberWarn)
+                }
+            },
+        )
+    }
+
+    if (showSaveLoadoutDialog) {
+        var nameInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSaveLoadoutDialog = false },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Save Loadout") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saves your ${mods.count { it.enabled }} active mod(s) and selected presets.",
+                        fontSize = 13.sp,
+                    )
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        singleLine = true,
+                        placeholder = { Text("e.g. Daily Farm, Abyss, Stream Safe", color = TextSecondary) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedBorderColor = CobaltPrimary,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = BgElevated,
+                            unfocusedContainerColor = BgElevated,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val saved = ModStorage.saveLoadout(
+                            context = context,
+                            packageName = selectedGame.packageName,
+                            name = nameInput,
+                            mods = mods,
+                        )
+                        loadouts = ModStorage.listLoadouts(context, selectedGame.packageName)
+                        activeLoadoutId = saved.id
+                        showSaveLoadoutDialog = false
+                        showFeedback("Saved loadout '${saved.name}'")
+                    },
+                ) {
+                    Text("Save", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveLoadoutDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    val editingLoadout = manageLoadoutTarget
+    if (editingLoadout != null) {
+        var renameInput by remember(editingLoadout.id) { mutableStateOf(editingLoadout.name) }
+        AlertDialog(
+            onDismissRequest = { manageLoadoutTarget = null },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Edit Loadout") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        singleLine = true,
+                        label = { Text("Loadout Name", color = TextSecondary) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedBorderColor = CobaltPrimary,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = BgElevated,
+                            unfocusedContainerColor = BgElevated,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(
+                        onClick = {
+                            ModStorage.deleteLoadout(context, selectedGame.packageName, editingLoadout.id)
+                            loadouts = ModStorage.listLoadouts(context, selectedGame.packageName)
+                            if (activeLoadoutId == editingLoadout.id) activeLoadoutId = null
+                            manageLoadoutTarget = null
+                            showFeedback("Deleted loadout '${editingLoadout.name}'")
+                        },
+                    ) {
+                        Text("Delete Loadout", color = RedError, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (ModStorage.renameLoadout(context, selectedGame.packageName, editingLoadout.id, renameInput)) {
+                            loadouts = ModStorage.listLoadouts(context, selectedGame.packageName)
+                            showFeedback("Renamed loadout to '${renameInput.trim()}'")
+                        }
+                        manageLoadoutTarget = null
+                    },
+                ) {
+                    Text("Save Name", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { manageLoadoutTarget = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    val activeReport = launchCheckReport
+    if (activeReport != null) {
+        AlertDialog(
+            onDismissRequest = { launchCheckReport = null },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text(activeReport.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(activeReport.message, fontSize = 13.sp)
+                    if (activeReport.conflicts.isNotEmpty()) {
+                        activeReport.conflicts.take(3).forEach { conflict ->
+                            Text(
+                                text = "• ${conflict.slotTag}: ${conflict.modNames.joinToString(" vs ")}",
+                                color = AmberWarn,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                when (activeReport.primaryIssue) {
+                    LaunchIssueKind.HALF_WIPED -> {
+                        TextButton(
+                            onClick = {
+                                launchCheckReport = null
+                                scope.launch(Dispatchers.IO) {
+                                    val svc = ShizukuBlkClient.getService(5000L)
+                                    if (svc == null) {
+                                        withContext(Dispatchers.Main) { showFeedback("Please connect Shizuku first") }
+                                        return@launch
+                                    }
+                                    val res = StockBlkGuard.restoreCleanStock(context, svc, selectedGame.packageName)
+                                    val updated = StockBlkGuard.inspectGuardState(context, svc, selectedGame.packageName)
+                                    withContext(Dispatchers.Main) {
+                                        guardStatus = updated
+                                        res.onSuccess { showFeedback("Original game files restored") }
+                                            .onFailure { showFeedback("Restore failed: ${it.message}") }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Restore Original Files", color = RedError, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    LaunchIssueKind.GAME_UPDATED -> {
+                        TextButton(
+                            onClick = {
+                                launchCheckReport = null
+                                scope.launch(Dispatchers.IO) {
+                                    val svc = ShizukuBlkClient.getService(5000L)
+                                    if (svc == null) {
+                                        withContext(Dispatchers.Main) { showFeedback("Please connect Shizuku first") }
+                                        return@launch
+                                    }
+                                    val res = StockBlkGuard.ensureCleanStockBackup(
+                                        context,
+                                        svc,
+                                        selectedGame.packageName,
+                                        forceRecapture = true,
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        res.onSuccess { updated ->
+                                            guardStatus = updated
+                                            showFeedback("Clean backup refreshed")
+                                        }.onFailure { err ->
+                                            showFeedback("Backup update failed: ${err.message}")
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Refresh Clean Backup", color = AmberWarn, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    LaunchIssueKind.SHIZUKU_DISCONNECTED -> {
+                        TextButton(
+                            onClick = {
+                                launchCheckReport = null
+                                if (shizukuState == ShizukuServiceState.PermissionNeeded) {
+                                    Shizuku.requestPermission(4040)
+                                } else {
+                                    val shizukuIntent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                                    if (shizukuIntent != null) {
+                                        context.startActivity(shizukuIntent)
+                                    } else {
+                                        showShizukuDialog = true
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Connect Shizuku", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    LaunchIssueKind.SLOT_CONFLICT -> {
+                        TextButton(
+                            onClick = {
+                                val toDisable = activeReport.conflicts
+                                    .flatMap { it.modIds.drop(1) }
+                                    .toSet()
+                                launchCheckReport = null
+                                ModStorage.setModsEnabled(context, selectedGame.packageName, toDisable, false)
+                                val refreshed = ModStorage.listMods(context, selectedGame.packageName)
+                                mods = refreshed
+                                showFeedback("Kept first mod in each slot; launching...")
+                                executeLaunch(selectedGame, refreshed)
+                            },
+                        ) {
+                            Text("Keep Only First", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    else -> Unit
+                }
+            },
+            dismissButton = {
+                when (activeReport.primaryIssue) {
+                    LaunchIssueKind.SHIZUKU_DISCONNECTED -> {
+                        TextButton(
+                            onClick = {
+                                launchCheckReport = null
+                                launchStockDirect(selectedGame, withShizukuPrep = false)
+                            },
+                        ) {
+                            Text("Launch Stock Game", color = AmberWarn)
+                        }
+                    }
+
+                    LaunchIssueKind.SLOT_CONFLICT -> {
+                        TextButton(
+                            onClick = {
+                                launchCheckReport = null
+                                executeLaunch(selectedGame, mods)
+                            },
+                        ) {
+                            Text("Launch Anyway", color = AmberWarn)
+                        }
+                    }
+
+                    else -> {
+                        TextButton(onClick = { launchCheckReport = null }) {
+                            Text("Cancel", color = TextSecondary)
+                        }
+                    }
                 }
             },
         )
@@ -480,6 +887,7 @@ private fun LauncherScreen() {
         topBar = {
             PersistentTopBar(
                 selectedGame = selectedGame,
+                activeCountsByPkg = activeCountsByPkg,
                 onSelectGame = { game ->
                     selectedGame = game
                     showFeedback("Switched to ${game.displayName}")
@@ -490,78 +898,23 @@ private fun LauncherScreen() {
                     }
                 },
                 onPlayClick = {
-                    val target = selectedGame
-                    val enabledMods = mods
-                    scope.launch(Dispatchers.IO) {
-                        runCatching {
-                            val manifest = ModStorage.writeActiveManifestAtomic(
-                                context,
-                                target.packageName,
-                                enabledMods,
-                            )
-                            withContext(Dispatchers.Main) {
-                                appendLog("Prepared ${enabledMods.count { it.enabled }} active mod(s)")
-                            }
-                            if (!isInstalled) {
-                                withContext(Dispatchers.Main) {
-                                    containerStatus = "Ready"
-                                    appendLog("${target.shortName} not installed; opening Test Probe")
-                                    val intent = Intent(context, GameContainerActivity::class.java).apply {
-                                        putExtra("target_package", target.packageName)
-                                        putExtra("target_short", target.shortName)
-                                        putExtra("manifest_path", manifest.absolutePath)
-                                    }
-                                    context.startActivity(intent)
-                                }
-                                return@runCatching
-                            }
-
-                            val currentEnv = RuntimeEnvironment.detect()
-                            withContext(Dispatchers.Main) { envStatus = currentEnv }
-
-                            if (currentEnv.isRooted && currentEnv.zygiskActive) {
-                                withContext(Dispatchers.Main) {
-                                    convertingStatus = "Preparing ${target.shortName}..."
-                                }
-                                RuntimeEnvironment.stageForZygisk(
-                                    context = context,
-                                    packageName = target.packageName,
-                                    manifestFile = manifest,
-                                    enabledMods = enabledMods,
-                                ).getOrThrow()
-
-                                val hostLaunch = context.packageManager.getLaunchIntentForPackage(target.packageName)
-                                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                    ?: error("No launch intent for ${target.packageName}")
-
-                                withContext(Dispatchers.Main) {
-                                    convertingStatus = null
-                                    containerStatus = "Ready"
-                                    appendLog("Launching ${target.displayName} with mods")
-                                    context.startActivity(hostLaunch)
-                                }
-                                return@runCatching
-                            }
-
-                            if (ShizukuBlkClient.hasShizukuPermission()) {
-                                launchStockDirect(target, withShizukuPrep = true)
-                            } else if (ShizukuBlkClient.isShizukuAvailable()) {
-                                withContext(Dispatchers.Main) {
-                                    showFeedback("Requesting Shizuku permission...")
-                                    Shizuku.requestPermission(4040)
-                                }
-                            } else {
-                                withContext(Dispatchers.Main) {
-                                    showShizukuDialog = true
-                                }
-                            }
-                        }.onFailure { err ->
-                            withContext(Dispatchers.Main) {
-                                convertingStatus = null
-                                containerStatus = "Error"
-                                showFeedback("Launch failed: ${err.message}")
-                            }
-                        }
+                    val isZygiskReady = envStatus.isRooted && envStatus.zygiskActive
+                    val shizukuReady = shizukuState is ShizukuServiceState.Connected ||
+                        ShizukuBlkClient.hasShizukuPermission()
+                    val report = PreLaunchInspector.inspect(
+                        mods = mods,
+                        guardStatus = guardStatus,
+                        isZygiskReady = isZygiskReady,
+                        shizukuReady = shizukuReady,
+                        isGameInstalled = isInstalled,
+                    )
+                    if (report.status == LaunchCheckStatus.READY) {
+                        executeLaunch(selectedGame, mods)
+                    } else if (report.primaryIssue == LaunchIssueKind.MOD_WARNINGS) {
+                        showFeedback(report.message)
+                        executeLaunch(selectedGame, mods)
+                    } else {
+                        launchCheckReport = report
                     }
                 },
             )
@@ -895,6 +1248,72 @@ private fun LauncherScreen() {
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            HorizontalDivider(color = BorderSubtle)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Asset Catalog",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "${catalogStatus.entryCount} entries • ${formatCatalogTimestamp(catalogStatus.updatedAtMs)}",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                if (catalogStatus.updateAvailable) {
+                                    Text(
+                                        text = "Update available",
+                                        color = AmberWarn,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(AmberWarn.copy(alpha = 0.16f))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (!checkingCatalog) {
+                                        checkingCatalog = true
+                                        scope.launch {
+                                            val res = CatalogUpdater.checkAndUpdate(
+                                                context = context,
+                                                packageName = selectedGame.packageName,
+                                                applyUpdate = true,
+                                            )
+                                            checkingCatalog = false
+                                            res.onSuccess { updateRes ->
+                                                catalogStatus = updateRes.status
+                                                showFeedback(updateRes.message)
+                                            }.onFailure { err ->
+                                                showFeedback("Catalog check failed: ${err.message}")
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !checkingCatalog,
+                                colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
+                            ) {
+                                Text(
+                                    text = if (checkingCatalog) "Checking Catalog..." else "Check Catalog Update",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
                                 )
                             }
                         }
@@ -1240,7 +1659,11 @@ private fun LauncherScreen() {
                     }
                 }
 
-                if (convertingStatus != null) {
+                AnimatedVisibility(
+                    visible = convertingStatus != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
                     Surface(
                         color = BgElevated,
                         shape = RoundedCornerShape(10.dp),
@@ -1262,6 +1685,172 @@ private fun LauncherScreen() {
                                 color = CobaltPrimary,
                                 trackColor = BgCard,
                             )
+                        }
+                    }
+                }
+
+                // Loadouts Chip Bar (1-tap profile switch + Save Current)
+                if (mods.isNotEmpty() || loadouts.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Loadouts",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Surface(
+                            color = BgElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 38.dp)
+                                .clickable { showSaveLoadoutDialog = true },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Save current loadout",
+                                    tint = CobaltPrimary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Save",
+                                    color = CobaltPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        loadouts.forEach { loadout ->
+                            val isSelected = activeLoadoutId == loadout.id
+                            Surface(
+                                color = if (isSelected) CobaltPrimary else BgElevated,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, if (isSelected) CobaltPrimary else BorderSubtle),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 38.dp)
+                                    .clickable {
+                                        val applied = ModStorage.applyLoadout(
+                                            context = context,
+                                            packageName = selectedGame.packageName,
+                                            loadout = loadout,
+                                        )
+                                        mods = applied
+                                        activeLoadoutId = loadout.id
+                                        showFeedback("Applied '${loadout.name}'")
+                                    },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = loadout.name,
+                                        color = if (isSelected) Color.White else TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                    if (!loadout.isBuiltIn) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Edit ${loadout.name}",
+                                            tint = if (isSelected) Color.White else TextSecondary,
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { manageLoadoutTarget = loadout },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Search & Character/Slot Filter Bar
+                if (mods.isNotEmpty()) {
+                    val derivedTags = remember(mods) {
+                        listOf("All", "Active") + mods
+                            .flatMap { ModStorage.extractModFilterTags(it) }
+                            .distinct()
+                            .sorted()
+                    }
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        placeholder = { Text("Search mods or characters...", color = TextSecondary, fontSize = 13.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedBorderColor = CobaltPrimary,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = BgCard,
+                            unfocusedContainerColor = BgCard,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        derivedTags.forEach { tag ->
+                            val isSelected = selectedFilterTag == tag
+                            Surface(
+                                color = if (isSelected) CobaltPrimary else BgElevated,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, if (isSelected) CobaltPrimary else BorderSubtle),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .clickable { selectedFilterTag = tag },
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        color = if (isSelected) Color.White else TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1291,6 +1880,23 @@ private fun LauncherScreen() {
                     result
                 }
 
+                val filteredMods = remember(mods, searchQuery, selectedFilterTag) {
+                    val q = searchQuery.trim().lowercase()
+                    mods.filter { mod ->
+                        val matchesQuery = q.isEmpty() ||
+                            mod.displayName.lowercase().contains(q) ||
+                            mod.selectedVariant.lowercase().contains(q) ||
+                            mod.targetBundleTags.any { it.lowercase().contains(q) }
+                        val matchesTag = when (selectedFilterTag) {
+                            "All" -> true
+                            "Active" -> mod.enabled
+                            else -> ModStorage.extractModFilterTags(mod)
+                                .any { it.equals(selectedFilterTag, ignoreCase = true) }
+                        }
+                        matchesQuery && matchesTag
+                    }
+                }
+
                 // Mods Grid (2 columns on tablets >= 600dp, 1 column on phones)
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(if (isTablet) 2 else 1),
@@ -1300,6 +1906,7 @@ private fun LauncherScreen() {
                 ) {
                     if (mods.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
+                            val step1Done = isZygiskReady || shizukuState is ShizukuServiceState.Connected
                             Surface(
                                 color = BgCard,
                                 shape = RoundedCornerShape(12.dp),
@@ -1308,19 +1915,111 @@ private fun LauncherScreen() {
                             ) {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
                                     Text(
-                                        text = "No mods added yet for ${selectedGame.displayName}.",
+                                        text = "Get Started with ${selectedGame.displayName}",
                                         color = TextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
-                                        text = "Import a PC mod .zip or converted .xxmivk file to get started.",
+                                        text = "Follow these 3 quick steps to safely run your first mod.",
                                         color = TextSecondary,
                                         fontSize = 13.sp,
                                     )
+
+                                    // Step 1
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(if (step1Done) EmeraldSafe.copy(alpha = 0.2f) else BgElevated),
+                                        ) {
+                                            if (step1Done) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Done",
+                                                    tint = EmeraldSafe,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            } else {
+                                                Text("1", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Connect Shizuku", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                text = if (step1Done) "Connected and ready" else "Needed so the launcher can back up and protect game files",
+                                                color = if (step1Done) EmeraldSafe else TextSecondary,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                        if (!step1Done) {
+                                            TextButton(
+                                                onClick = {
+                                                    if (shizukuState == ShizukuServiceState.PermissionNeeded) {
+                                                        Shizuku.requestPermission(4040)
+                                                    } else if (ShizukuBlkClient.isShizukuAvailable()) {
+                                                        scope.launch { refreshBlkEngineState(selectedGame.packageName) }
+                                                    } else {
+                                                        showShizukuDialog = true
+                                                    }
+                                                },
+                                            ) {
+                                                Text("Connect", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+
+                                    // Step 2
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(BgElevated),
+                                        ) {
+                                            Text("2", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Import Your First Mod", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            Text("Pick a PC mod .zip or converted mod file from your device", color = TextSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+
+                                    // Step 3
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(BgElevated),
+                                        ) {
+                                            Text("3", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Pick Preset & Play", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            Text("Choose an outfit preset on any mod card and tap Play", color = TextSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+
                                     Button(
                                         onClick = {
                                             if (convertingStatus == null) {
@@ -1333,19 +2032,51 @@ private fun LauncherScreen() {
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 44.dp),
                                     ) {
-                                        Text("Import Mod", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Import Your First Mod", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (filteredMods.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Surface(
+                                color = BgCard,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "No mods match your current search or filter.",
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Button(
+                                        onClick = {
+                                            searchQuery = ""
+                                            selectedFilterTag = "All"
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                    ) {
+                                        Text("Clear Filters", color = TextPrimary, fontSize = 13.sp)
                                     }
                                 }
                             }
                         }
                     } else {
-                        items(mods, key = { it.modId }) { mod ->
+                        items(filteredMods, key = { it.modId }) { mod ->
                             val conflictingMods = slotConflictsByModId[mod.modId].orEmpty()
                             val hasConflict = conflictingMods.isNotEmpty()
-                            val previewBitmap = remember(mod.previewFile?.absolutePath) {
+                            val previewBitmap = remember(mod.previewFile?.absolutePath, mod.previewFile?.lastModified()) {
                                 mod.previewFile?.let { file ->
                                     runCatching {
-                                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                                         BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
                                     }.getOrNull()
                                 }
@@ -1371,16 +2102,33 @@ private fun LauncherScreen() {
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        if (previewBitmap != null) {
-                                            Image(
-                                                bitmap = previewBitmap,
-                                                contentDescription = "${mod.displayName} preview",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp)),
-                                            )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(BgElevated)
+                                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    pendingThumbModId = mod.modId
+                                                    thumbPickerLauncher.launch(arrayOf("image/*"))
+                                                },
+                                        ) {
+                                            if (previewBitmap != null) {
+                                                Image(
+                                                    bitmap = previewBitmap,
+                                                    contentDescription = "${mod.displayName} thumbnail — tap to change",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Image,
+                                                    contentDescription = "Set thumbnail for ${mod.displayName}",
+                                                    tint = TextSecondary,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
                                         }
                                         Column(
                                             modifier = Modifier.weight(1f),
@@ -1446,6 +2194,7 @@ private fun LauncherScreen() {
                                                             mod.modId,
                                                             next,
                                                         )
+                                                        activeLoadoutId = null
                                                         mods = ModStorage.listMods(context, selectedGame.packageName)
                                                         showFeedback(
                                                             if (next) "Enabled ${mod.displayName}" else "Paused ${mod.displayName}",
@@ -1463,6 +2212,7 @@ private fun LauncherScreen() {
                                                     mod.modId,
                                                     checked,
                                                 )
+                                                activeLoadoutId = null
                                                 mods = ModStorage.listMods(context, selectedGame.packageName)
                                                 showFeedback(
                                                     if (checked) "Enabled ${mod.displayName}" else "Paused ${mod.displayName}",
@@ -1511,6 +2261,7 @@ private fun LauncherScreen() {
                                                                 mod.modId,
                                                                 selectedVariant = variant,
                                                             )
+                                                            activeLoadoutId = null
                                                             mods = ModStorage.listMods(context, selectedGame.packageName)
                                                             showFeedback("Preset '$variant' selected for ${mod.displayName}")
                                                         },
@@ -1543,65 +2294,70 @@ private fun LauncherScreen() {
 @Composable
 private fun PersistentTopBar(
     selectedGame: GameTarget,
+    activeCountsByPkg: Map<String, Int>,
     onSelectGame: (GameTarget) -> Unit,
     onImportClick: () -> Unit,
     onPlayClick: () -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
     Column(modifier = Modifier.background(BgCanvas)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Game Switcher Dropdown
-            Box {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BgElevated)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { menuExpanded = true }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = selectedGame.shortName,
-                        color = TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Select game",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(BgElevated),
-                ) {
-                    ModStorage.supportedGames.forEach { game ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "${game.shortName} — ${game.displayName}",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSelectGame(game)
-                            },
-                        )
+            // Visual Game Switcher Tiles (ZZZ, GI, HSR, WuWa, Test) with active mod counts
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ModStorage.supportedGames.forEach { game ->
+                    val isSelected = game.packageName == selectedGame.packageName
+                    val activeCount = activeCountsByPkg[game.packageName] ?: 0
+                    Surface(
+                        color = if (isSelected) CobaltPrimary else BgElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isSelected) CobaltPrimary else BorderSubtle),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 42.dp)
+                            .clickable { onSelectGame(game) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = game.uiLabel,
+                                color = if (isSelected) Color.White else TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                            if (activeCount > 0) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (isSelected) Color.White.copy(alpha = 0.22f)
+                                            else CobaltPrimary.copy(alpha = 0.22f),
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = activeCount.toString(),
+                                        color = if (isSelected) Color.White else CobaltPrimary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1614,7 +2370,7 @@ private fun PersistentTopBar(
                 IconButton(
                     onClick = onImportClick,
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(BgElevated)
                         .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)),
@@ -1631,7 +2387,8 @@ private fun PersistentTopBar(
                     onClick = onPlayClick,
                     colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
@@ -1683,5 +2440,16 @@ private fun formatModSize(bytes: Long): String {
         String.format(Locale.US, "%.1f MB", kb / 1024.0)
     } else {
         "${kb.toLong().coerceAtLeast(1L)} KB"
+    }
+}
+
+private fun formatCatalogTimestamp(updatedAtMs: Long): String {
+    if (updatedAtMs <= 0L) return "Not checked yet"
+    val diffSec = ((System.currentTimeMillis() - updatedAtMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Updated just now"
+        diffSec < 3600L -> "Updated ${diffSec / 60L}m ago"
+        diffSec < 86400L -> "Updated ${diffSec / 3600L}h ago"
+        else -> "Updated ${diffSec / 86400L}d ago"
     }
 }
