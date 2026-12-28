@@ -15,18 +15,18 @@ bool fillKeysFromJni(
     jbyteArray jStreamKey,
     xxmi::blk::Mhy1Keys& out) {
     if (!jShiftRow || !jKey || !jMul || !jSbox || !jStreamKey) return false;
-    if (env->GetArrayLength(jShiftRow) < 16 ||
-        env->GetArrayLength(jKey) < 16 ||
-        env->GetArrayLength(jMul) < 16 ||
-        env->GetArrayLength(jSbox) < 256 ||
-        env->GetArrayLength(jStreamKey) < 16) {
+    if (env->GetArrayLength(jShiftRow) < 48 ||
+        env->GetArrayLength(jKey) < 8 ||
+        env->GetArrayLength(jMul) < 8 ||
+        env->GetArrayLength(jSbox) < 1024 ||
+        env->GetArrayLength(jStreamKey) < 256) {
         return false;
     }
-    env->GetByteArrayRegion(jShiftRow, 0, 16, reinterpret_cast<jbyte*>(out.shift_row));
-    env->GetByteArrayRegion(jKey, 0, 16, reinterpret_cast<jbyte*>(out.key));
-    env->GetByteArrayRegion(jMul, 0, 16, reinterpret_cast<jbyte*>(out.mul));
-    env->GetByteArrayRegion(jSbox, 0, 256, reinterpret_cast<jbyte*>(out.sbox));
-    env->GetByteArrayRegion(jStreamKey, 0, 16, reinterpret_cast<jbyte*>(out.stream_key));
+    env->GetByteArrayRegion(jShiftRow, 0, 48, reinterpret_cast<jbyte*>(out.shift_row));
+    env->GetByteArrayRegion(jKey, 0, 8, reinterpret_cast<jbyte*>(out.key));
+    env->GetByteArrayRegion(jMul, 0, 8, reinterpret_cast<jbyte*>(out.mul));
+    env->GetByteArrayRegion(jSbox, 0, 1024, reinterpret_cast<jbyte*>(out.sbox));
+    env->GetByteArrayRegion(jStreamKey, 0, 256, reinterpret_cast<jbyte*>(out.stream_key));
     return true;
 }
 

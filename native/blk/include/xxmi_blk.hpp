@@ -10,11 +10,11 @@ namespace xxmi::blk {
 constexpr size_t kOodleLiteralMaxChunk = 262144; // 256 KiB (0x40000)
 
 struct Mhy1Keys {
-    uint8_t shift_row[16]{};
-    uint8_t key[16]{};
-    uint8_t mul[16]{};
-    uint8_t sbox[256]{};
-    uint8_t stream_key[16]{};
+    uint8_t shift_row[48]{};
+    uint8_t key[8]{};
+    uint8_t mul[8]{};
+    uint8_t sbox[1024]{};
+    uint8_t stream_key[256]{};
 };
 
 struct Mhy1HeaderInfo {

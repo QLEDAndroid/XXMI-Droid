@@ -36,14 +36,22 @@ void testXxh64() {
 
 void testMhy1RoundTrip() {
     xxmi::blk::Mhy1Keys keys;
-    for (int i = 0; i < 16; ++i) {
-        keys.shift_row[i] = static_cast<uint8_t>((i * 5 + 3) & 15);
+    for (int r = 0; r < 3; ++r) {
+        for (int i = 0; i < 16; ++i) {
+            keys.shift_row[r * 16 + i] = static_cast<uint8_t>((i * (5 + r * 2) + 3 + r) & 15);
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
         keys.key[i] = static_cast<uint8_t>(0xA5 ^ (i * 17));
         keys.mul[i] = static_cast<uint8_t>((i * 2 + 1) | 1);
-        keys.stream_key[i] = static_cast<uint8_t>(0x3C + i * 11);
+    }
+    for (int k = 0; k < 4; ++k) {
+        for (int i = 0; i < 256; ++i) {
+            keys.sbox[k * 256 + i] = static_cast<uint8_t>((i * (167 + k * 2) + 43 + k * 13) & 255);
+        }
     }
     for (int i = 0; i < 256; ++i) {
-        keys.sbox[i] = static_cast<uint8_t>((i * 167 + 43) & 255); // gcd(167,256)==1 -> bijection
+        keys.stream_key[i] = static_cast<uint8_t>((0x3C + i * 11) & 255);
     }
 
     const std::string msg = "mhy1-static-blk-engine-roundtrip-payload-0123456789abcdef";

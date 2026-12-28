@@ -73,7 +73,7 @@ object BlockEngineDiagnostic {
         // 3) 2837526243.blk mhy1 + Kraken decode + schema-agnostic NapAssetBundleIndexAsset entry count
         val check3 = JSONObject()
         if (svc != null && activeKeys != null && statJson?.optBoolean("exists", false) == true) {
-            val blkBytes = ShizukuBlkClient.readFileChunked(svc, indexPath, maxBytes = 16L * 1024 * 1024)
+            val blkBytes = ShizukuBlkClient.readFileChunked(svc, indexPath, maxBytes = 64L * 1024 * 1024)
             if (blkBytes != null) {
                 val decrypted = XxmiBlkBridge.nativeMhy1DecryptFrame(
                     blkBytes,
@@ -133,7 +133,7 @@ object BlockEngineDiagnostic {
             "Guard=${guardStatus.state.name}"
 
         val text = buildString {
-            appendLine("=== XXMI-Droid Block Engine Diagnostic Report (v0.5.0-dev) ===")
+            appendLine("=== XXMI-Droid Block Engine Diagnostic Report (v0.5.1-dev) ===")
             appendLine("timestamp: $timestamp")
             appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
             appendLine("package: $packageName")

@@ -53,99 +53,91 @@ inline uint64_t xxh64MergeRound(uint64_t acc, uint64_t val) {
     return acc;
 }
 
+struct GfTables {
+    uint8_t exp[256]{};
+    uint8_t log[256]{};
+    constexpr GfTables() {
+        uint32_t x = 1;
+        for (int i = 0; i < 255; ++i) {
+            exp[i] = static_cast<uint8_t>(x);
+            log[x] = static_cast<uint8_t>(i);
+            const uint32_t x2 = (x << 1) ^ ((x & 0x80U) ? 0x11BU : 0U);
+            x = (x2 ^ x) & 0xFFU;
+        }
+        exp[255] = exp[0];
+    }
+};
+
+constexpr GfTables kGfTables{};
+
 inline uint8_t gfMul(uint8_t a, uint8_t b) {
-    uint8_t res = 0;
-    uint8_t aa = a;
-    uint8_t bb = b;
-    for (int i = 0; i < 8; ++i) {
-        if (bb & 1) res ^= aa;
-        bool hi = (aa & 0x80) != 0;
-        aa <<= 1;
-        if (hi) aa ^= 0x1B;
-        bb >>= 1;
-    }
-    return res;
+    if (a == 0 || b == 0) return 0;
+    return kGfTables.exp[(static_cast<int>(kGfTables.log[a]) + static_cast<int>(kGfTables.log[b])) % 255];
 }
 
-bool buildInvSbox(const uint8_t sbox[256], uint8_t inv_sbox[256]) {
-    std::array<bool, 256> seen{};
-    for (int i = 0; i < 256; ++i) {
-        uint8_t v = sbox[i];
-        if (seen[v]) return false;
-        seen[v] = true;
-        inv_sbox[v] = static_cast<uint8_t>(i);
+inline uint8_t gfInv(uint8_t a) {
+    if (a == 0) return 0;
+    const int l = kGfTables.log[a];
+    return kGfTables.exp[(255 - l) % 255];
+}
+
+bool buildInvSbox4(const uint8_t sbox[1024], uint8_t inv_sbox[1024]) {
+    for (int k = 0; k < 4; ++k) {
+        std::array<bool, 256> seen{};
+        const uint8_t* src = sbox + k * 256;
+        uint8_t* dst = inv_sbox + k * 256;
+        for (int i = 0; i < 256; ++i) {
+            const uint8_t v = src[i];
+            if (seen[v]) return false;
+            seen[v] = true;
+            dst[v] = static_cast<uint8_t>(i);
+        }
     }
     return true;
 }
 
-bool buildInvShiftRow(const uint8_t shift_row[16], uint8_t inv_shift_row[16]) {
-    std::array<bool, 16> seen{};
-    for (int i = 0; i < 16; ++i) {
-        uint8_t v = shift_row[i];
-        if (v >= 16 || seen[v]) return false;
-        seen[v] = true;
-        inv_shift_row[v] = static_cast<uint8_t>(i);
+bool validateShiftRow3(const uint8_t shift_row[48]) {
+    for (int r = 0; r < 3; ++r) {
+        std::array<bool, 16> seen{};
+        const uint8_t* sr = shift_row + r * 16;
+        for (int i = 0; i < 16; ++i) {
+            const uint8_t v = sr[i];
+            if (v >= 16 || seen[v]) return false;
+            seen[v] = true;
+        }
     }
     return true;
 }
 
-void mhy1EncryptBlock(uint8_t block[16], const Mhy1Keys& keys, uint32_t block_idx, uint32_t seed) {
-    uint8_t state[16];
-    for (int i = 0; i < 16; ++i) {
-        const uint8_t sk = keys.stream_key[i] ^ static_cast<uint8_t>((seed >> ((i & 3) * 8)) ^ (block_idx + i));
-        state[i] = block[i] ^ sk ^ keys.key[i];
-    }
-    uint8_t sub[16];
-    for (int i = 0; i < 16; ++i) {
-        sub[i] = keys.sbox[state[i]];
-    }
-    uint8_t permuted[16];
-    for (int i = 0; i < 16; ++i) {
-        permuted[i] = sub[keys.shift_row[i]];
-    }
-    for (int i = 0; i < 16; ++i) {
-        const uint8_t m = keys.mul[i] ? keys.mul[i] : 1;
-        block[i] = gfMul(permuted[i], m) ^ keys.key[(i + 7) & 15];
-    }
-}
-
-bool mhy1DecryptBlock(
+void mhy1EncryptChunk(
     uint8_t block[16],
     const Mhy1Keys& keys,
-    const uint8_t inv_sbox[256],
-    const uint8_t inv_shift_row[16],
-    const uint8_t inv_mul[16],
-    uint32_t block_idx,
-    uint32_t seed) {
-    uint8_t permuted[16];
-    for (int i = 0; i < 16; ++i) {
-        uint8_t x = block[i] ^ keys.key[(i + 7) & 15];
-        permuted[i] = gfMul(x, inv_mul[i]);
+    const uint8_t inv_sbox[1024],
+    const uint8_t inv_mul[8]) {
+    for (int row = 0; row < 3; ++row) {
+        const uint8_t* sr = keys.shift_row + row * 16;
+        uint8_t tmp[16];
+        for (int j = 0; j < 16; ++j) {
+            const uint8_t u = gfMul(block[j] ^ keys.key[j & 7], inv_mul[j & 7]);
+            const uint8_t x = inv_sbox[(j & 3) * 256 + u];
+            tmp[sr[j]] = x;
+        }
+        std::memcpy(block, tmp, 16);
     }
-    uint8_t sub[16];
-    for (int i = 0; i < 16; ++i) {
-        sub[i] = permuted[inv_shift_row[i]];
-    }
-    for (int i = 0; i < 16; ++i) {
-        const uint8_t state = inv_sbox[sub[i]];
-        const uint8_t sk = keys.stream_key[i] ^ static_cast<uint8_t>((seed >> ((i & 3) * 8)) ^ (block_idx + i));
-        block[i] = state ^ sk ^ keys.key[i];
-    }
-    return true;
 }
 
-uint8_t gfInv(uint8_t a) {
-    if (a == 0) return 0;
-    // a^254 in GF(2^8)
-    uint8_t res = 1;
-    uint8_t base = a;
-    uint8_t exp = 254;
-    while (exp > 0) {
-        if (exp & 1) res = gfMul(res, base);
-        base = gfMul(base, base);
-        exp >>= 1;
+void mhy1DecryptChunk(uint8_t block[16], const Mhy1Keys& keys) {
+    for (int row = 2; row >= 0; --row) {
+        const uint8_t* sr = keys.shift_row + row * 16;
+        uint8_t tmp[16];
+        for (int j = 0; j < 16; ++j) {
+            const uint8_t x = block[sr[j]];
+            const uint8_t s = keys.sbox[(j & 3) * 256 + x];
+            const uint8_t m = keys.mul[j & 7] ? keys.mul[j & 7] : 1;
+            tmp[j] = gfMul(s, m) ^ keys.key[j & 7];
+        }
+        std::memcpy(block, tmp, 16);
     }
-    return res;
 }
 
 } // namespace
@@ -227,10 +219,14 @@ bool mhy1EncryptFrame(
     uint32_t seed,
     std::vector<uint8_t>& out_frame) {
     if (!plain && plain_len > 0) return false;
-    uint8_t inv_sbox[256];
-    uint8_t inv_shift[16];
-    if (!buildInvSbox(keys.sbox, inv_sbox) || !buildInvShiftRow(keys.shift_row, inv_shift)) {
+    uint8_t inv_sbox[1024];
+    if (!buildInvSbox4(keys.sbox, inv_sbox) || !validateShiftRow3(keys.shift_row)) {
         return false;
+    }
+    uint8_t inv_mul[8];
+    for (int i = 0; i < 8; ++i) {
+        const uint8_t m = keys.mul[i] ? keys.mul[i] : 1;
+        inv_mul[i] = gfInv(m);
     }
 
     const size_t padded_len = ((plain_len + 15) / 16) * 16;
@@ -243,13 +239,13 @@ bool mhy1EncryptFrame(
     writeU32LE(out_frame.data() + 8, 1U); // encrypted frame flag
     writeU32LE(out_frame.data() + 12, seed);
 
-    if (plain_len > 0) {
-        std::memcpy(out_frame.data() + 16, plain, plain_len);
+    for (size_t i = 0; i < plain_len; ++i) {
+        out_frame[16 + i] = plain[i] ^ keys.stream_key[(i + seed) & 0xFF];
     }
 
     const uint32_t num_blocks = static_cast<uint32_t>(padded_len / 16);
     for (uint32_t b = 0; b < num_blocks; ++b) {
-        mhy1EncryptBlock(out_frame.data() + 16 + static_cast<size_t>(b) * 16, keys, b, seed);
+        mhy1EncryptChunk(out_frame.data() + 16 + static_cast<size_t>(b) * 16, keys, inv_sbox, inv_mul);
     }
     return true;
 }
@@ -263,20 +259,37 @@ bool mhy1DecryptFrame(
     if (!mhy1ParseHeader(frame, frame_len, hdr)) {
         return false;
     }
-    const size_t padded_len = ((static_cast<size_t>(hdr.payload_size) + 15) / 16) * 16;
-    if (frame_len < 16 + padded_len) {
+
+    uint8_t inv_sbox[1024];
+    if (!buildInvSbox4(keys.sbox, inv_sbox) || !validateShiftRow3(keys.shift_row)) {
         return false;
     }
 
-    uint8_t inv_sbox[256];
-    uint8_t inv_shift[16];
-    if (!buildInvSbox(keys.sbox, inv_sbox) || !buildInvShiftRow(keys.shift_row, inv_shift)) {
-        return false;
+    // Check for live ZZZ mhy1 ("mhynewec") format at bytes [12..28]
+    if (frame_len >= 28) {
+        uint8_t hdr_chunk[16];
+        std::memcpy(hdr_chunk, frame + 12, 16);
+        mhy1DecryptChunk(hdr_chunk, keys);
+        if (std::memcmp(hdr_chunk, "mhynewec", 8) == 0) {
+            const size_t body_len = frame_len - 12;
+            out_plain.resize(body_len);
+            std::memcpy(out_plain.data(), hdr_chunk, 16);
+            if (body_len > 16) {
+                std::memcpy(out_plain.data() + 16, frame + 28, body_len - 16);
+                for (size_t i = 16; i + 16 <= body_len; i += 16) {
+                    mhy1DecryptChunk(out_plain.data() + i, keys);
+                }
+                for (size_t i = 16; i < body_len; ++i) {
+                    out_plain[i] ^= keys.stream_key[(i - 16) & 0xFF];
+                }
+            }
+            return true;
+        }
     }
-    uint8_t inv_mul[16];
-    for (int i = 0; i < 16; ++i) {
-        const uint8_t m = keys.mul[i] ? keys.mul[i] : 1;
-        inv_mul[i] = gfInv(m);
+
+    const size_t padded_len = ((static_cast<size_t>(hdr.payload_size) + 15) / 16) * 16;
+    if (frame_len < 16 + padded_len) {
+        return false;
     }
 
     std::vector<uint8_t> work(padded_len);
@@ -286,17 +299,13 @@ bool mhy1DecryptFrame(
 
     const uint32_t num_blocks = static_cast<uint32_t>(padded_len / 16);
     for (uint32_t b = 0; b < num_blocks; ++b) {
-        mhy1DecryptBlock(
-            work.data() + static_cast<size_t>(b) * 16,
-            keys,
-            inv_sbox,
-            inv_shift,
-            inv_mul,
-            b,
-            hdr.seed);
+        mhy1DecryptChunk(work.data() + static_cast<size_t>(b) * 16, keys);
     }
 
-    out_plain.assign(work.begin(), work.begin() + hdr.payload_size);
+    out_plain.resize(hdr.payload_size);
+    for (size_t i = 0; i < hdr.payload_size; ++i) {
+        out_plain[i] = work[i] ^ keys.stream_key[(i + hdr.seed) & 0xFF];
+    }
     return true;
 }
 
