@@ -150,18 +150,41 @@ private fun LauncherScreen() {
     }
 
     DisposableEffect(Unit) {
-        val listener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        val permListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == 4040) {
                 if (grantResult == PackageManager.PERMISSION_GRANTED) {
                     appendLog("Shizuku permission granted; tap ▶ Play to launch with zero-bloat Data Bridge")
+                    if (GameDataVault.hasPendingJournal(context)) {
+                        scope.launch(Dispatchers.IO) {
+                            val recoveryMsg = GameDataVault.recoverIfNeeded(context)
+                            if (recoveryMsg != null) {
+                                withContext(Dispatchers.Main) { appendLog(recoveryMsg) }
+                            }
+                        }
+                    }
                 } else {
                     appendLog("Shizuku permission denied")
                 }
             }
         }
-        runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+        val binderListener = Shizuku.OnBinderReceivedListener {
+            scope.launch(Dispatchers.Main) {
+                appendLog("Shizuku binder connected")
+            }
+            if (GameDataVault.hasPendingJournal(context)) {
+                scope.launch(Dispatchers.IO) {
+                    val recoveryMsg = GameDataVault.recoverIfNeeded(context)
+                    if (recoveryMsg != null) {
+                        withContext(Dispatchers.Main) { appendLog(recoveryMsg) }
+                    }
+                }
+            }
+        }
+        runCatching { Shizuku.addRequestPermissionResultListener(permListener) }
+        runCatching { Shizuku.addBinderReceivedListenerSticky(binderListener) }
         onDispose {
-            runCatching { Shizuku.removeRequestPermissionResultListener(listener) }
+            runCatching { Shizuku.removeRequestPermissionResultListener(permListener) }
+            runCatching { Shizuku.removeBinderReceivedListener(binderListener) }
         }
     }
 
