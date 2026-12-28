@@ -46,13 +46,15 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-29 \
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-android --target xxmi_vk -j"$(nproc)"
+          cmake --build build-android --target xxmi_vk shadowhook_nothing -j"$(nproc)"
 
       - name: Verify 16 KB ELF LOAD alignment (>= 0x4000)
         run: |
           NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           READELF="$(find "${NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"
-          "${READELF}" -l build-android/libxxmi_vk.so | python3 -c '
+          for SO in build-android/libxxmi_vk.so build-android/libshadowhook_nothing.so; do
+            echo "=== Checking ${SO} ==="
+            "${READELF}" -l "${SO}" | python3 -c '
           import sys
           lines = sys.stdin.read().splitlines()
           loads = [l for l in lines if l.strip().startswith("LOAD")]
@@ -63,12 +65,15 @@ jobs:
               assert align >= 0x4000, f"LOAD segment alignment {hex(align)} < 0x4000"
           print(f"Verified {len(loads)} LOAD segments >= 0x4000 (16 KB)")
           '
+          done
 
-      - name: Upload libxxmi_vk.so workflow artifact
+      - name: Upload native .so workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: xxmi_vk-arm64-v8a
-          path: build-android/libxxmi_vk.so
+          path: |
+            build-android/libxxmi_vk.so
+            build-android/libshadowhook_nothing.so
           retention-days: 7
 
       - name: Upload to Draft GitHub Release (dev-* tags)
@@ -77,7 +82,9 @@ jobs:
         with:
           draft: true
           prerelease: true
-          files: build-android/libxxmi_vk.so
+          files: |
+            build-android/libxxmi_vk.so
+            build-android/libshadowhook_nothing.so
 
   build-apk:
     needs: validate
@@ -101,6 +108,14 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify native libraries inside app-debug.apk
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          unzip -l "${APK}" | grep -E "lib/arm64-v8a/lib(xxmi_vk|shadowhook_nothing)\.so"
+          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxxmi_vk.so"
+          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libshadowhook_nothing.so"
+          echo "Verified both libxxmi_vk.so and libshadowhook_nothing.so in APK"
 
       - name: Upload Debug APK workflow artifact
         uses: actions/upload-artifact@v4

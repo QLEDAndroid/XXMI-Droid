@@ -22,3 +22,6 @@ build/
 .gradle/
 _artifact/
 _bundle_tmp/
+*.jks
+*.keystore
+!android/app/dev-debug.keystore

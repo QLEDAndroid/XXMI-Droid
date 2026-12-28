@@ -77,6 +77,26 @@ if(ANDROID)
         dl
         log
     )
+
+    add_library(shadowhook_nothing SHARED
+        "${SH_CPP_DIR}/nothing/sh_nothing.c"
+    )
+    target_compile_options(shadowhook_nothing PRIVATE
+        -Oz
+        -fno-ident
+        -fno-unwind-tables
+        -fno-asynchronous-unwind-tables
+    )
+    target_link_options(shadowhook_nothing PRIVATE
+        -Wl,-z,max-page-size=16384
+        -Wl,--strip-all
+        -Wl,--as-needed
+        -Wl,--hash-style=sysv
+        -Wl,--build-id=none
+        -Wl,-nostdlib
+        -nostartfiles
+        -nodefaultlibs
+    )
 else()
     add_executable(test_xxmivk_reader
         tests/test_xxmivk_reader.cpp
