@@ -11,6 +11,7 @@ from typing import Any
 
 from transpiler.catalog_loader import CatalogIndex, load_catalog
 from transpiler.ini_preset_compiler import extract_presets_from_sections
+from transpiler.mesh_repacker import repack_index_buffer, repack_vertex_buffer
 from transpiler.texture_transcoder import transcode_texture
 
 XXMIVK_MAGIC   = 0x4B564D58  # "XMVK"
@@ -106,11 +107,13 @@ def compile_mod_to_xxmivk(
     catalog_path: Path | None = None,
     low_ram: bool = False,
     preset_out: Path | None = None,
+    repack_meshes: bool = False,
 ) -> dict[str, Any]:
     mod_dir = ini_path.parent
     sections = parse_ini_sections(ini_path.read_text(encoding="utf-8", errors="replace"))
     strtab = StringTableBuilder()
     warnings: list[str] = []
+    mesh_bounds: list[dict[str, Any]] = []
     catalog: CatalogIndex | None = load_catalog(catalog_path) if catalog_path is not None else None
     effective_max_dim = max_tex_dim if max_tex_dim > 0 else (1024 if low_ram else 0)
 
@@ -153,12 +156,31 @@ def compile_mod_to_xxmivk(
             raw = fpath.read_bytes()
             if ext == ".ib" or "format" in kv:
                 elem = 4 if "32" in kv.get("format", "32") else 2
+                if repack_meshes:
+                    ib_rep = repack_index_buffer(raw, elem_size=elem)
+                    raw = ib_rep.data
+                    idx_count = ib_rep.index_count
+                else:
+                    idx_count = len(raw) // elem
                 rec = dict(asset_id=aid, type=AT_IB, mips=1, hint=0, vk_fmt=1 if elem == 4 else 0,
-                           w_or_s=elem, h_or_c=len(raw) // elem, name_off=strtab.add(sec), raw=raw)
+                           w_or_s=elem, h_or_c=idx_count, name_off=strtab.add(sec), raw=raw)
             else:
                 stride = int(kv.get("stride", "0"))
+                if repack_meshes and stride > 0:
+                    vb_rep = repack_vertex_buffer(raw, stride=stride)
+                    raw = vb_rep.data
+                    v_count = vb_rep.vertex_count
+                    mesh_bounds.append({
+                        "resource": sec,
+                        "vertex_count": v_count,
+                        "stride": stride,
+                        "bbox_min": list(vb_rep.bbox_min),
+                        "bbox_max": list(vb_rep.bbox_max),
+                    })
+                else:
+                    v_count = (len(raw) // stride) if stride else 0
                 rec = dict(asset_id=aid, type=AT_VB, mips=1, hint=0, vk_fmt=0,
-                           w_or_s=stride, h_or_c=(len(raw) // stride) if stride else 0,
+                           w_or_s=stride, h_or_c=v_count,
                            name_off=strtab.add(sec), raw=raw)
         elif transcode_textures:
             tc = transcode_texture(
@@ -366,6 +388,8 @@ def compile_mod_to_xxmivk(
         "target_bundle_tags": target_bundle_tags,
         "preset_count": len(preset_manifest["presets"]),
         "preset_manifest": preset_manifest,
+        "repack_meshes": repack_meshes,
+        "mesh_bounds": mesh_bounds,
         "warnings": warnings,
     }
 
@@ -380,6 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--low-ram", action="store_true", help="4 GB low-RAM preset (ASTC 6x6, max_dim=1024)")
     p.add_argument("--catalog", type=Path, default=None, help="Path to TSV/JSON hash-to-asset catalog")
     p.add_argument("--preset-out", type=Path, default=None, help="Optional path to write static preset JSON manifest")
+    p.add_argument("--repack-meshes", action="store_true", help="Validate strides, compute AABBs, and 16B-align VB/IB")
     args = p.parse_args(argv)
     summary = compile_mod_to_xxmivk(
         args.ini,
@@ -390,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         catalog_path=args.catalog,
         low_ram=args.low_ram,
         preset_out=args.preset_out,
+        repack_meshes=args.repack_meshes,
     )
     print(json.dumps(summary, indent=2))
     return 0

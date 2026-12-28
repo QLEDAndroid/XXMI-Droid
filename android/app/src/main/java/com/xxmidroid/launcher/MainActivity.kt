@@ -29,8 +29,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +79,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +91,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.util.Locale
 
 private val BgCanvas = Color(0xFF0D1017)
 private val BgCard = Color(0xFF131822)
@@ -763,9 +768,14 @@ private fun LauncherScreen() {
                 }
             }
 
-            // Mods | Health Tab Switcher
+            // Mods | Health Tab Switcher (compact pill width on tablets/landscape)
+            val isTablet = LocalConfiguration.current.screenWidthDp >= 600
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = if (isTablet) {
+                    Modifier.widthIn(max = 360.dp).fillMaxWidth()
+                } else {
+                    Modifier.fillMaxWidth()
+                },
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf("Mods", "Health").forEach { tab ->
@@ -1256,13 +1266,40 @@ private fun LauncherScreen() {
                     }
                 }
 
-                // Mods List
-                LazyColumn(
+                // Detect enabled mods targeting the same character slot / bundle tag
+                val slotConflictsByModId = remember(mods) {
+                    val enabledMods = mods.filter { it.enabled && it.targetBundleTags.isNotEmpty() }
+                    val tagToMods = mutableMapOf<String, MutableList<ImportedMod>>()
+                    enabledMods.forEach { m ->
+                        m.targetBundleTags.forEach { tag ->
+                            tagToMods.getOrPut(tag.lowercase()) { mutableListOf() }.add(m)
+                        }
+                    }
+                    val result = mutableMapOf<String, List<String>>()
+                    enabledMods.forEach { m ->
+                        val overlapping = m.targetBundleTags
+                            .flatMap { tag ->
+                                tagToMods[tag.lowercase()].orEmpty()
+                                    .filter { other -> other.modId != m.modId }
+                                    .map { other -> other.displayName }
+                            }
+                            .distinct()
+                        if (overlapping.isNotEmpty()) {
+                            result[m.modId] = overlapping
+                        }
+                    }
+                    result
+                }
+
+                // Mods Grid (2 columns on tablets >= 600dp, 1 column on phones)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(if (isTablet) 2 else 1),
                     modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (mods.isEmpty()) {
-                        item {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
                             Surface(
                                 color = BgCard,
                                 shape = RoundedCornerShape(12.dp),
@@ -1303,6 +1340,8 @@ private fun LauncherScreen() {
                         }
                     } else {
                         items(mods, key = { it.modId }) { mod ->
+                            val conflictingMods = slotConflictsByModId[mod.modId].orEmpty()
+                            val hasConflict = conflictingMods.isNotEmpty()
                             val previewBitmap = remember(mod.previewFile?.absolutePath) {
                                 mod.previewFile?.let { file ->
                                     runCatching {
@@ -1316,7 +1355,11 @@ private fun LauncherScreen() {
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (mod.enabled) CobaltPrimary.copy(alpha = 0.45f) else BorderSubtle,
+                                    when {
+                                        hasConflict -> AmberWarn.copy(alpha = 0.8f)
+                                        mod.enabled -> CobaltPrimary.copy(alpha = 0.45f)
+                                        else -> BorderSubtle
+                                    },
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1356,6 +1399,18 @@ private fun LauncherScreen() {
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false),
                                                 )
+                                                if (hasConflict) {
+                                                    Text(
+                                                        text = "Conflict",
+                                                        color = AmberWarn,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(AmberWarn.copy(alpha = 0.16f))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
                                                 if (mod.warningCount > 0) {
                                                     Text(
                                                         text = "${mod.warningCount} warn",
@@ -1369,7 +1424,7 @@ private fun LauncherScreen() {
                                                     )
                                                 }
                                             }
-                                            val sizeLabel = "${(mod.fileSizeBytes / 1024).coerceAtLeast(1)} KB"
+                                            val sizeLabel = formatModSize(mod.fileSizeBytes)
                                             val statusSubtitle = if (mod.enabled) {
                                                 "Active • Preset: ${mod.selectedVariant} • $sizeLabel"
                                             } else {
@@ -1418,6 +1473,16 @@ private fun LauncherScreen() {
                                                 checkedTrackColor = CobaltPrimary,
                                                 uncheckedTrackColor = BgElevated,
                                             ),
+                                        )
+                                    }
+
+                                    if (hasConflict) {
+                                        Text(
+                                            text = "Same character slot as ${conflictingMods.joinToString(", ")} — pause one to avoid overlap",
+                                            color = AmberWarn,
+                                            fontSize = 11.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
 
@@ -1609,5 +1674,14 @@ private fun StatusPill(label: String, color: Color) {
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
         )
+    }
+}
+
+private fun formatModSize(bytes: Long): String {
+    val kb = bytes / 1024.0
+    return if (kb >= 1024.0) {
+        String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    } else {
+        "${kb.toLong().coerceAtLeast(1L)} KB"
     }
 }
