@@ -44,6 +44,7 @@ data class ImportedMod(
     val varCount: Int = 0,
     val texturesDecoded: Int = 0,
     val warningCount: Int = 0,
+    val warnings: List<String> = emptyList(),
     val previewFile: File? = null,
     val staticEnabled: Boolean = false,
     val selectedVariant: String = "Default",
@@ -130,6 +131,12 @@ object ModStorage {
                     }
                 }
             }
+            val warnArr = meta?.optJSONArray("warnings")
+            val warningsList = if (warnArr != null) {
+                (0 until warnArr.length()).mapNotNull { idx ->
+                    warnArr.optString(idx, "").takeIf { it.isNotBlank() }
+                }
+            } else emptyList()
             ImportedMod(
                 modId = modDir.name,
                 displayName = meta?.optString("display_name", modDir.name) ?: modDir.name,
@@ -141,7 +148,8 @@ object ModStorage {
                 ruleCount = meta?.optInt("rules", 0) ?: 0,
                 varCount = varsCount,
                 texturesDecoded = meta?.optInt("textures_decoded", 0) ?: 0,
-                warningCount = meta?.optInt("warnings_count", 0) ?: 0,
+                warningCount = meta?.optInt("warnings_count", 0) ?: warningsList.size,
+                warnings = warningsList,
                 previewFile = preview,
                 staticEnabled = meta?.optBoolean("static_enabled", false) ?: false,
                 selectedVariant = meta?.optString("selected_variant", "Default") ?: "Default",

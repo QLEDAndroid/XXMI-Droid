@@ -85,6 +85,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -159,6 +161,7 @@ private fun LauncherScreen() {
     }
     var checkingCatalog by remember { mutableStateOf(false) }
     var launchCheckReport by remember { mutableStateOf<LaunchCheckReport?>(null) }
+    var warningModalMod by remember { mutableStateOf<ImportedMod?>(null) }
     var containerStatus by remember { mutableStateOf("Ready") }
     var convertingStatus by remember { mutableStateOf<String?>(null) }
     var envStatus by remember { mutableStateOf(EnvStatus(isRooted = false, zygiskActive = false)) }
@@ -604,6 +607,13 @@ private fun LauncherScreen() {
 
     if (showSaveLoadoutDialog) {
         var nameInput by remember { mutableStateOf("") }
+        val focusRequester = remember { FocusRequester() }
+        val activeModsCount = mods.count { it.enabled }
+        val activePresetsCount = mods.count { it.enabled && it.selectedVariant != "Default" }
+        val canSave = nameInput.trim().isNotEmpty()
+        LaunchedEffect(Unit) {
+            focusRequester.requestFocus()
+        }
         AlertDialog(
             onDismissRequest = { showSaveLoadoutDialog = false },
             containerColor = BgCard,
@@ -613,7 +623,8 @@ private fun LauncherScreen() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Saves your ${mods.count { it.enabled }} active mod(s) and selected presets.",
+                        text = "Saving $activeModsCount active mod(s) • $activePresetsCount preset(s)",
+                        color = TextSecondary,
                         fontSize = 13.sp,
                     )
                     OutlinedTextField(
@@ -629,12 +640,15 @@ private fun LauncherScreen() {
                             focusedContainerColor = BgElevated,
                             unfocusedContainerColor = BgElevated,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
                     )
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = canSave,
                     onClick = {
                         val saved = ModStorage.saveLoadout(
                             context = context,
@@ -648,12 +662,59 @@ private fun LauncherScreen() {
                         showFeedback("Saved loadout '${saved.name}'")
                     },
                 ) {
-                    Text("Save", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Save",
+                        color = if (canSave) CobaltPrimary else TextSecondary.copy(alpha = 0.5f),
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSaveLoadoutDialog = false }) {
                     Text("Cancel", color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    val inspectingWarnMod = warningModalMod
+    if (inspectingWarnMod != null) {
+        AlertDialog(
+            onDismissRequest = { warningModalMod = null },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Mod Warnings — ${inspectingWarnMod.displayName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val items = inspectingWarnMod.warnings
+                    if (items.isNotEmpty()) {
+                        items.take(8).forEach { w ->
+                            Text(
+                                text = "• $w",
+                                color = AmberWarn,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        if (items.size > 8) {
+                            Text(
+                                text = "…and ${items.size - 8} more warning(s).",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "${inspectingWarnMod.warningCount} warning(s) were noted during import. This mod can still run normally.",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { warningModalMod = null }) {
+                    Text("Close", color = CobaltPrimary, fontWeight = FontWeight.SemiBold)
                 }
             },
         )
@@ -1159,14 +1220,8 @@ private fun LauncherScreen() {
             }
 
             if (activeTab == "Health") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // 1. Mod Setup & Connection Card
+                val isCleanStock = activeGuard?.state == StockState.CLEAN_STOCK
+                val setupAndCatalogCard: @Composable () -> Unit = {
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
@@ -1240,6 +1295,7 @@ private fun LauncherScreen() {
                                 colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
+                                    .widthIn(max = 560.dp)
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp),
                             ) {
@@ -1306,6 +1362,7 @@ private fun LauncherScreen() {
                                 colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
+                                    .widthIn(max = 560.dp)
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp),
                             ) {
@@ -1318,8 +1375,9 @@ private fun LauncherScreen() {
                             }
                         }
                     }
+                }
 
-                    // 2. Game Files Safety & Backup Card
+                val safetyCard: @Composable () -> Unit = {
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
@@ -1363,23 +1421,36 @@ private fun LauncherScreen() {
                                         }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AmberWarn),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = when {
+                                        isHalfWiped -> RedError
+                                        isCleanStock -> BgElevated
+                                        else -> AmberWarn
+                                    },
+                                ),
+                                border = if (isCleanStock) BorderStroke(1.dp, EmeraldSafe.copy(alpha = 0.45f)) else null,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
+                                    .widthIn(max = 560.dp)
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp),
                             ) {
                                 Text(
                                     text = "Restore Original Files",
-                                    color = Color.Black,
+                                    color = when {
+                                        isHalfWiped -> Color.White
+                                        isCleanStock -> EmeraldSafe
+                                        else -> Color.Black
+                                    },
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
                     }
+                }
 
-                    // 3. Diagnostics & Reports Card
+                val diagnosticsCard: @Composable () -> Unit = {
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
@@ -1413,6 +1484,7 @@ private fun LauncherScreen() {
                                 colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
+                                    .widthIn(max = 560.dp)
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp),
                             ) {
@@ -1434,6 +1506,7 @@ private fun LauncherScreen() {
                                     colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
+                                        .widthIn(max = 560.dp)
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 44.dp),
                                 ) {
@@ -1445,6 +1518,7 @@ private fun LauncherScreen() {
                                 colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
+                                    .widthIn(max = 560.dp)
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp),
                             ) {
@@ -1452,8 +1526,9 @@ private fun LauncherScreen() {
                             }
                         }
                     }
+                }
 
-                    // 4. Expandable Advanced / Technical Details Accordion
+                val techDetailsCard: @Composable () -> Unit = {
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(12.dp),
@@ -1633,6 +1708,43 @@ private fun LauncherScreen() {
                                 }
                             }
                         }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 72.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (isTablet) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                setupAndCatalogCard()
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                safetyCard()
+                                diagnosticsCard()
+                                techDetailsCard()
+                            }
+                        }
+                    } else {
+                        setupAndCatalogCard()
+                        safetyCard()
+                        diagnosticsCard()
+                        techDetailsCard()
                     }
                 }
             } else {
@@ -1901,6 +2013,7 @@ private fun LauncherScreen() {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(if (isTablet) 2 else 1),
                     modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 72.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -2168,6 +2281,7 @@ private fun LauncherScreen() {
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(6.dp))
                                                             .background(AmberWarn.copy(alpha = 0.15f))
+                                                            .clickable { warningModalMod = mod }
                                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                                     )
                                                 }
