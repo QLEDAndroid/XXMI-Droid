@@ -43,6 +43,20 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     }
     
     
+    @Override
+    public boolean isServiceHealthy() {
+        IBPackageManagerService service = getService();
+        if (service == null) {
+            return false;
+        }
+        try {
+            return service.asBinder().pingBinder() && service.asBinder().isBinderAlive();
+        } catch (Exception e) {
+            Log.w(TAG, "Service health check failed for " + getServiceName(), e);
+            return false;
+        }
+    }
+
     private boolean shouldUseFallbackMode() {
         return transactionThrottler.getFailureCount() >= 2 || !isServiceHealthy();
     }
@@ -617,20 +631,8 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     
     
     private boolean isInstalledFallback(String packageName) {
-        try {
-            
-            BlackBoxCore.getContext().getPackageManager().getPackageInfo(packageName, 0);
-            return true;
-        } catch (Exception e) {
-            Log.d(TAG, "Fallback isInstalled check failed for " + packageName + ", assuming not installed");
-            
-            if (packageName != null && (packageName.equals("com.media.bestrecorder.audiorecorder") || 
-                                       packageName.startsWith("top.niunaijun.blackbox"))) {
-                Log.w(TAG, "Returning true for known app " + packageName + " despite fallback failure");
-                return true;
-            }
-            return false;
-        }
+        Log.w(TAG, "Returning false for isInstalledFallback(" + packageName + "): service unavailable");
+        return false;
     }
 
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {

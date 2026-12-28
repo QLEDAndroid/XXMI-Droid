@@ -231,13 +231,19 @@ private fun LauncherScreen() {
                                 return@runCatching
                             }
 
+                            BlackBoxCore.getBPackageManager().forceReinitialize()
                             val bb = BlackBoxCore.get()
-                            if (!bb.isInstalled(target.packageName, 0)) {
+                            val isRegisteredInBcore = bb.isInstalled(target.packageName, 0) &&
+                                bb.getInstalledApplications(0, 0).any { it.packageName == target.packageName }
+                            if (!isRegisteredInBcore) {
                                 withContext(Dispatchers.Main) {
                                     convertingStatus = "Cloning ${target.shortName} into userspace container..."
                                     containerStatus = "Cloning"
                                 }
                                 val installRes = bb.installPackageAsUser(target.packageName, 0)
+                                withContext(Dispatchers.Main) {
+                                    appendLog("installPackageAsUser(${target.packageName}): success=${installRes.success}, msg=${installRes.msg}")
+                                }
                                 if (!installRes.success) {
                                     error("Container install failed: ${installRes.msg}")
                                 }
