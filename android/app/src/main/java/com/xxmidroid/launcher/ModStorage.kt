@@ -550,32 +550,36 @@ object ModStorage {
                 val arr = root.optJSONArray("loadouts") ?: JSONArray()
                 buildList {
                     for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id", "").ifBlank { continue }
-                        val name = obj.optString("name", "").ifBlank { continue }
-                        val enabledArr = obj.optJSONArray("enabledModIds") ?: JSONArray()
-                        val enabledIds = (0 until enabledArr.length()).mapNotNull { idx ->
-                            enabledArr.optString(idx, "").takeIf { it.isNotBlank() }
-                        }
-                        val presetsObj = obj.optJSONObject("selectedPresetsByModId") ?: JSONObject()
-                        val presetsMap = buildMap {
-                            val keys = presetsObj.keys()
-                            while (keys.hasNext()) {
-                                val k = keys.next()
-                                val v = presetsObj.optString(k, "")
-                                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                        val obj = arr.optJSONObject(i)
+                        if (obj != null) {
+                            val id = obj.optString("id", "")
+                            val name = obj.optString("name", "")
+                            if (id.isNotBlank() && name.isNotBlank()) {
+                                val enabledArr = obj.optJSONArray("enabledModIds") ?: JSONArray()
+                                val enabledIds = (0 until enabledArr.length()).mapNotNull { idx ->
+                                    enabledArr.optString(idx, "").takeIf { it.isNotBlank() }
+                                }
+                                val presetsObj = obj.optJSONObject("selectedPresetsByModId") ?: JSONObject()
+                                val presetsMap = buildMap {
+                                    val keys = presetsObj.keys()
+                                    while (keys.hasNext()) {
+                                        val k = keys.next()
+                                        val v = presetsObj.optString(k, "")
+                                        if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                                    }
+                                }
+                                add(
+                                    ModLoadout(
+                                        id = id,
+                                        name = name,
+                                        enabledModIds = enabledIds,
+                                        selectedPresetsByModId = presetsMap,
+                                        updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                                        isBuiltIn = false,
+                                    ),
+                                )
                             }
                         }
-                        add(
-                            ModLoadout(
-                                id = id,
-                                name = name,
-                                enabledModIds = enabledIds,
-                                selectedPresetsByModId = presetsMap,
-                                updatedAtMs = obj.optLong("updatedAtMs", 0L),
-                                isBuiltIn = false,
-                            ),
-                        )
                     }
                 }
             }.getOrElse { emptyList() }
