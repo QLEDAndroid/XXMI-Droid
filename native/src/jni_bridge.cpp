@@ -1,4 +1,5 @@
 #include "../include/vk_hook_bootstrap.hpp"
+#include "../include/xxmi_converter.hpp"
 #include "../include/xxmi_ipc.hpp"
 #include "../include/xxmivk_runtime.hpp"
 
@@ -68,6 +69,42 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeInitRuntime(
     for (size_t i = 0; i < warnings.size(); ++i) {
         if (i > 0) oss << ",";
         oss << "\"" << json_escape(warnings[i]) << "\"";
+    }
+    oss << "]}";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeConvertModDir(
+    JNIEnv* env, jobject /*thiz*/,
+    jstring input_dir_jstr, jstring output_bundle_jstr, jstring target_game_jstr)
+{
+    auto read_jstr = [&](jstring js) -> std::string {
+        if (js == nullptr) return "";
+        const char* raw = env->GetStringUTFChars(js, nullptr);
+        if (raw == nullptr) return "";
+        std::string out(raw);
+        env->ReleaseStringUTFChars(js, raw);
+        return out;
+    };
+
+    const std::string input_dir = read_jstr(input_dir_jstr);
+    const std::string output_bundle = read_jstr(output_bundle_jstr);
+    const std::string target_game = read_jstr(target_game_jstr);
+
+    const ConvertResult cr = convert_mod_dir_to_xxmivk(input_dir, output_bundle, target_game);
+
+    std::ostringstream oss;
+    oss << "{\"ok\":" << (cr.ok ? "true" : "false")
+        << ",\"assets\":" << cr.assets
+        << ",\"rules\":" << cr.rules
+        << ",\"vars\":" << cr.vars
+        << ",\"textures_decoded\":" << cr.textures_decoded
+        << ",\"error_message\":\"" << json_escape(cr.error_message) << "\""
+        << ",\"warnings\":[";
+    for (size_t i = 0; i < cr.warnings.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "\"" << json_escape(cr.warnings[i]) << "\"";
     }
     oss << "]}";
     return env->NewStringUTF(oss.str().c_str());

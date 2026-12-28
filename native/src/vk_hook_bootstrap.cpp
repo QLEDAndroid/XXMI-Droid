@@ -56,6 +56,9 @@ static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDrawIndexed(
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
     VkDevice device, const char* pName)
 {
+#ifdef __ANDROID__
+    SHADOWHOOK_STACK_SCOPE();
+#endif
     g_gdpa_hits.fetch_add(1, std::memory_order_relaxed);
     PFN_vkVoidFunction real_fn = g_orig_gdpa(device, pName);
     if (!real_fn || !pName) return real_fn;
@@ -78,6 +81,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetInstanceProcAddr(
     VkInstance instance, const char* pName)
 {
+#ifdef __ANDROID__
+    SHADOWHOOK_STACK_SCOPE();
+#endif
     g_gipa_hits.fetch_add(1, std::memory_order_relaxed);
     PFN_vkVoidFunction real_fn = g_orig_gipa(instance, pName);
     if (!real_fn || !pName) return real_fn;

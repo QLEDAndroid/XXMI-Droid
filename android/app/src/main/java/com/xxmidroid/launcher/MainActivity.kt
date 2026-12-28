@@ -2,12 +2,14 @@ package com.xxmidroid.launcher
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +40,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -56,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val BgCanvas = Color(0xFF0D1017)
 private val BgCard = Color(0xFF131822)
@@ -107,6 +113,7 @@ private fun LauncherScreen() {
         mutableStateOf(ModStorage.listMods(context, selectedGame.packageName))
     }
     var containerStatus by remember { mutableStateOf("Idle") }
+    var convertingStatus by remember { mutableStateOf<String?>(null) }
     val logs = remember { mutableStateListOf("XXMI-Droid :ui ready (ARM64, 16KB ELF)") }
 
     fun appendLog(msg: String) {
@@ -121,9 +128,13 @@ private fun LauncherScreen() {
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     val bytes = ReportExporter.writeReportToUri(context, uri)
-                    appendLog("Saved xxmi_report.txt ($bytes B)")
+                    withContext(Dispatchers.Main) {
+                        appendLog("Saved xxmi_report.txt ($bytes B)")
+                    }
                 }.onFailure { err ->
-                    appendLog("Report export failed: ${err.message}")
+                    withContext(Dispatchers.Main) {
+                        appendLog("Report export failed: ${err.message}")
+                    }
                 }
             }
         }
@@ -143,13 +154,37 @@ private fun LauncherScreen() {
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val imported = ModStorage.importBundle(context, selectedGame.packageName, uri)
-                mods = ModStorage.listMods(context, selectedGame.packageName)
-                appendLog("Imported ${imported.displayName}.xxmivk (${imported.fileSizeBytes / 1024} KB)")
-            }.onFailure { err ->
-                containerStatus = "Error"
-                appendLog("Import failed: ${err.message}")
+            val targetGame = selectedGame
+            convertingStatus = "Preparing import..."
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val imported = ModStorage.importUri(
+                        context = context,
+                        packageName = targetGame.packageName,
+                        gameShortName = targetGame.shortName,
+                        uri = uri,
+                        onProgress = { msg ->
+                            scope.launch(Dispatchers.Main) {
+                                convertingStatus = msg
+                            }
+                        },
+                    )
+                    val refreshed = ModStorage.listMods(context, targetGame.packageName)
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = null
+                        mods = refreshed
+                        appendLog(
+                            "Imported ${imported.displayName} (${imported.fileSizeBytes / 1024} KB, " +
+                                "${imported.assetCount} assets, ${imported.ruleCount} rules, ${imported.varCount} vars)"
+                        )
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = null
+                        containerStatus = "Error"
+                        appendLog("Import failed: ${err.message}")
+                    }
+                }
             }
         }
     }
@@ -164,7 +199,9 @@ private fun LauncherScreen() {
                     appendLog("Switched target -> ${game.shortName} (${game.packageName})")
                 },
                 onImportClick = {
-                    safLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                    if (convertingStatus == null) {
+                        safLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    }
                 },
                 onPlayClick = {
                     runCatching {
@@ -321,78 +358,151 @@ private fun LauncherScreen() {
                     )
                 }
 
+                if (convertingStatus != null) {
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = convertingStatus ?: "Converting...",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = CobaltPrimary,
+                                trackColor = BgCard,
+                            )
+                        }
+                    }
+                }
+
                 // Mods List
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                if (mods.isEmpty()) {
-                    item {
-                        Surface(
-                            color = BgCard,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "No .xxmivk bundles imported for ${selectedGame.shortName}. Tap + above to import via SAF.",
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
-                    }
-                } else {
-                    items(mods, key = { it.modId }) { mod ->
-                        Surface(
-                            color = BgCard,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, BorderSubtle),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                    if (mods.isEmpty()) {
+                        item {
+                            Surface(
+                                color = BgCard,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = mod.displayName,
-                                        color = TextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${mod.fileSizeBytes / 1024} KB • sha256:${mod.sha256Short}",
-                                        color = TextSecondary,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
+                                Text(
+                                    text = "No mods imported for ${selectedGame.shortName}. Tap + above to import a PC mod .zip or .xxmivk bundle.",
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        items(mods, key = { it.modId }) { mod ->
+                            val previewBitmap = remember(mod.previewFile?.absolutePath) {
+                                mod.previewFile?.let { file ->
+                                    runCatching {
+                                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                                    }.getOrNull()
+                                }
+                            }
+                            Surface(
+                                color = BgCard,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (previewBitmap != null) {
+                                        Image(
+                                            bitmap = previewBitmap,
+                                            contentDescription = "${mod.displayName} preview",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp)),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = mod.displayName,
+                                                color = TextPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (mod.warningCount > 0) {
+                                                Text(
+                                                    text = "${mod.warningCount} warn",
+                                                    color = AmberWarn,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(AmberWarn.copy(alpha = 0.15f))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        val metaLine = if (mod.assetCount > 0 || mod.ruleCount > 0 || mod.varCount > 0) {
+                                            "${mod.fileSizeBytes / 1024} KB • ${mod.assetCount} assets • ${mod.ruleCount} rules • ${mod.varCount} \$vars"
+                                        } else {
+                                            "${mod.fileSizeBytes / 1024} KB • sha256:${mod.sha256Short}"
+                                        }
+                                        Text(
+                                            text = metaLine,
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = mod.enabled,
+                                        onCheckedChange = { checked ->
+                                            ModStorage.setModEnabled(
+                                                context,
+                                                selectedGame.packageName,
+                                                mod.modId,
+                                                checked,
+                                            )
+                                            mods = ModStorage.listMods(context, selectedGame.packageName)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = CobaltPrimary,
+                                            uncheckedTrackColor = BgElevated,
+                                        ),
                                     )
                                 }
-                                Switch(
-                                    checked = mod.enabled,
-                                    onCheckedChange = { checked ->
-                                        ModStorage.setModEnabled(
-                                            context,
-                                            selectedGame.packageName,
-                                            mod.modId,
-                                            checked,
-                                        )
-                                        mods = ModStorage.listMods(context, selectedGame.packageName)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = CobaltPrimary,
-                                        uncheckedTrackColor = BgElevated,
-                                    ),
-                                )
                             }
                         }
                     }
                 }
-            }
             }
 
             // Bounded XXMI-VK Log Strip

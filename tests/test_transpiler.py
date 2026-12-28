@@ -88,6 +88,24 @@ class TestHybridTranspilerAndCppABI(unittest.TestCase):
                 rt_res = subprocess.run([str(rt_bin), str(out_bin)], check=True, capture_output=True, text=True)
                 self.assertIn("OK: C++20 XxmiRuntime + XxmiIpcHeader + IPC roundtrip verified", rt_res.stdout)
 
+    def test_cpp20_native_converter_and_bc7_roundtrip(self) -> None:
+        if not shutil.which("g++"):
+            self.skipTest("g++ not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            conv_bin = Path(tmp) / "test_converter"
+            subprocess.run(
+                [
+                    "g++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
+                    str(ROOT / "native/tests/test_xxmi_converter.cpp"),
+                    str(ROOT / "native/src/xxmi_converter.cpp"),
+                    str(ROOT / "native/src/xxmivk_runtime.cpp"),
+                    "-o", str(conv_bin),
+                ],
+                check=True,
+            )
+            res = subprocess.run([str(conv_bin), tmp], check=True, capture_output=True, text=True)
+            self.assertIn("OK: C++20 xxmi_converter + BC7 bcdec + XxmiRuntime roundtrip verified", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,8 +2,12 @@
 
 - **Architecture**: XXMI-Droid Hybrid Option 1 (Zero Root, Zero Modified APKs, Zero Android VMs).
 - **Verified Working**:
-  - `.ini` -> `.xxmivk` compiler (`transpiler/xxmi_transpile.py`) + C++20 `mmap` reader + `XxmiRuntime` + `XxmiIpcHeader` (12B) + concurrent multi-client `IpcServer` roundtrip green (`python3 -m unittest discover -s tests -v`).
-  - `dev-0.1.2` fix: `libshadowhook_nothing.so` built & packaged (`arm64-v8a`, 16 KB aligned `>= 0x4000`) to resolve Android 14 `ShadowHook` errno 12 (`Init linker mod failed`), plus deterministic `android/app/dev-debug.keystore` for in-place APK upgrades.
-- **Next Milestone (Phase 1c / Phase 2)**:
-  1. Re-test `dev-0.1.2` `app-debug.apk` on Xiaomi 23043RP34G (Android 14, Adreno 650) and verify `hooks_ok=true`, `gipa_hits > 0`, `gdpa_hits > 0`.
-  2. Integrate `NewBlackbox`-based `:game` container host and Vulkan draw/dispatch bytecode VM (`vkCmdDrawIndexed` / `vkCmdDispatch`).
+  - Phase 1 hardware verification on Xiaomi Pad 6 (`pipa`, Android 14, Adreno 650) PASSED (`shadowhook init return=0`, `hooks_ok=true`, `ASTC_LDR=true`, `ASTC_HDR=true`, `@xxmi_droid_ipc` PASS).
+  - Phase 2A (`dev-0.2.0`):
+    - `SHADOWHOOK_STACK_SCOPE()` added to `xxmi_vkGetInstanceProcAddr` and `xxmi_vkGetDeviceProcAddr` for `SHADOWHOOK_MODE_SHARED` proxy re-entrancy.
+    - Native C++20 on-device PC mod converter (`xxmi_converter.hpp`/`.cpp`) with vendored MIT `bcdec.h` (BC1-BC7 -> RGBA8, BC6H -> RGBA16F) and JNI `XxmiNativeBridge.nativeConvertModDir(...)`.
+    - Android PC-free `.zip` + `.xxmivk` SAF importer (`ModStorage.kt` + `MainActivity.kt`) with Zip Slip canonical-path guard, `Dispatchers.IO` converting progress banner, preview thumbnail detection, and real mod metadata cards.
+    - Host C++20 converter + `XxmiRuntime` roundtrip test (`native/tests/test_xxmi_converter.cpp`) passing via `python3 -m unittest discover -s tests -v`.
+- **Next Milestone (Phase 2B)**:
+  1. Re-test `dev-0.2.0` (`versionCode=3`, `0.2.0-dev`) on Xiaomi Pad 6: verify `gipa_hits >= 10`, `gdpa_hits >= 2`, and import a real PC ZZMI `.zip` mod directly on-device.
+  2. Wire Vulkan draw/dispatch bytecode VM (`vkCmdDrawIndexed` / `vkCmdDispatch`) and `NewBlackbox`-based `:game` container host.

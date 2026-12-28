@@ -5,10 +5,13 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.zip.ZipInputStream
 
 data class GameTarget(
     val shortName: String,
@@ -23,6 +26,12 @@ data class ImportedMod(
     val sha256Short: String,
     val enabled: Boolean,
     val bundleFile: File,
+    val assetCount: Int = 0,
+    val ruleCount: Int = 0,
+    val varCount: Int = 0,
+    val texturesDecoded: Int = 0,
+    val warningCount: Int = 0,
+    val previewFile: File? = null,
 )
 
 object ModStorage {
@@ -49,6 +58,9 @@ object ModStorage {
             val meta = if (metaFile.exists()) {
                 runCatching { JSONObject(metaFile.readText()) }.getOrNull()
             } else null
+            val preview = listOf("preview.png", "preview.jpg", "preview.jpeg", "preview.webp")
+                .map { File(modDir, it) }
+                .firstOrNull { it.exists() && it.isFile }
             ImportedMod(
                 modId = modDir.name,
                 displayName = meta?.optString("display_name", modDir.name) ?: modDir.name,
@@ -56,12 +68,44 @@ object ModStorage {
                 sha256Short = meta?.optString("sha256_short", "--------") ?: "--------",
                 enabled = meta?.optBoolean("enabled", true) ?: true,
                 bundleFile = bundle,
+                assetCount = meta?.optInt("assets", 0) ?: 0,
+                ruleCount = meta?.optInt("rules", 0) ?: 0,
+                varCount = meta?.optInt("vars", 0) ?: 0,
+                texturesDecoded = meta?.optInt("textures_decoded", 0) ?: 0,
+                warningCount = meta?.optInt("warnings_count", 0) ?: 0,
+                previewFile = preview,
             )
         }.sortedBy { it.displayName.lowercase() }
     }
 
-    fun importBundle(context: Context, packageName: String, uri: Uri): ImportedMod {
-        val displayName = resolveDisplayName(context, uri)
+    fun importUri(
+        context: Context,
+        packageName: String,
+        gameShortName: String,
+        uri: Uri,
+        onProgress: (String) -> Unit = {},
+    ): ImportedMod {
+        val rawName = resolveDisplayName(context, uri)
+        val mime = context.contentResolver.getType(uri)?.lowercase().orEmpty()
+        val isZip = rawName.lowercase().endsWith(".zip") ||
+            mime == "application/zip" ||
+            mime == "application/x-zip-compressed"
+
+        return if (isZip) {
+            importZipMod(context, packageName, gameShortName, uri, rawName, onProgress)
+        } else {
+            onProgress("Importing $rawName...")
+            importBundle(context, packageName, uri, rawName)
+        }
+    }
+
+    fun importBundle(
+        context: Context,
+        packageName: String,
+        uri: Uri,
+        rawDisplayName: String? = null,
+    ): ImportedMod {
+        val displayName = (rawDisplayName ?: resolveDisplayName(context, uri))
             .removeSuffix(".xxmivk")
             .ifBlank { "mod_bundle" }
         val modId = "${displayName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)}_${
@@ -89,6 +133,7 @@ object ModStorage {
             .put("display_name", displayName)
             .put("sha256_short", shaShort)
             .put("enabled", true)
+            .put("source_type", "xxmivk")
         File(modDir, "meta.json").writeText(meta.toString(2))
 
         return ImportedMod(
@@ -99,6 +144,149 @@ object ModStorage {
             enabled = true,
             bundleFile = destFile,
         )
+    }
+
+    private fun importZipMod(
+        context: Context,
+        packageName: String,
+        gameShortName: String,
+        uri: Uri,
+        rawName: String,
+        onProgress: (String) -> Unit,
+    ): ImportedMod {
+        val displayName = rawName
+            .removeSuffix(".zip")
+            .removeSuffix(".ZIP")
+            .ifBlank { "pc_mod" }
+        val tmpDir = File(context.cacheDir, "xxmi_import_tmp/${UUID.randomUUID()}").apply { mkdirs() }
+
+        try {
+            onProgress("Extracting $rawName...")
+            val canonicalRoot = tmpDir.canonicalFile
+            context.contentResolver.openInputStream(uri)?.use { rawIn ->
+                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        val outFile = File(canonicalRoot, entry.name)
+                        val canonicalOut = outFile.canonicalFile
+                        val rootPrefix = canonicalRoot.path + File.separator
+                        if (canonicalOut.path != canonicalRoot.path && !canonicalOut.path.startsWith(rootPrefix)) {
+                            throw SecurityException("Blocked Zip Slip entry: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            canonicalOut.mkdirs()
+                        } else {
+                            canonicalOut.parentFile?.mkdirs()
+                            FileOutputStream(canonicalOut).use { fos ->
+                                while (true) {
+                                    val r = zis.read(buf)
+                                    if (r <= 0) break
+                                    fos.write(buf, 0, r)
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            } ?: error("Unable to open ZIP URI: $uri")
+
+            val previewSrc = findPreviewImage(tmpDir)
+
+            onProgress("Converting $displayName to .xxmivk...")
+            val modId = "${displayName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)}_${
+                UUID.randomUUID().toString().take(6)
+            }"
+            val modDir = File(modsDir(context, packageName), modId).apply { mkdirs() }
+            val destFile = File(modDir, "bundle.xxmivk")
+
+            val targetGame = gameShortName.lowercase().replace(" ", "_")
+            val resRaw = XxmiNativeBridge.nativeConvertModDir(
+                tmpDir.absolutePath,
+                destFile.absolutePath,
+                targetGame,
+            )
+            val resJson = JSONObject(resRaw)
+            if (!resJson.optBoolean("ok", false)) {
+                modDir.deleteRecursively()
+                val errMsg = resJson.optString("error_message", "Native conversion failed")
+                error(errMsg)
+            }
+
+            var copiedPreview: File? = null
+            if (previewSrc != null) {
+                val ext = previewSrc.extension.lowercase().ifBlank { "png" }
+                val previewDst = File(modDir, "preview.$ext")
+                runCatching {
+                    previewSrc.copyTo(previewDst, overwrite = true)
+                    copiedPreview = previewDst
+                }
+            }
+
+            val shaShort = sha256ShortOfFile(destFile)
+            val assetsCount = resJson.optInt("assets", 0)
+            val rulesCount = resJson.optInt("rules", 0)
+            val varsCount = resJson.optInt("vars", 0)
+            val texDecoded = resJson.optInt("textures_decoded", 0)
+            val warningsArr = resJson.optJSONArray("warnings") ?: JSONArray()
+
+            val meta = JSONObject()
+                .put("display_name", displayName)
+                .put("sha256_short", shaShort)
+                .put("enabled", true)
+                .put("source_type", "zip")
+                .put("assets", assetsCount)
+                .put("rules", rulesCount)
+                .put("vars", varsCount)
+                .put("textures_decoded", texDecoded)
+                .put("warnings_count", warningsArr.length())
+                .put("warnings", warningsArr)
+            File(modDir, "meta.json").writeText(meta.toString(2))
+
+            return ImportedMod(
+                modId = modId,
+                displayName = displayName,
+                fileSizeBytes = destFile.length(),
+                sha256Short = shaShort,
+                enabled = true,
+                bundleFile = destFile,
+                assetCount = assetsCount,
+                ruleCount = rulesCount,
+                varCount = varsCount,
+                texturesDecoded = texDecoded,
+                warningCount = warningsArr.length(),
+                previewFile = copiedPreview,
+            )
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun findPreviewImage(root: File): File? {
+        val imageExts = setOf("png", "jpg", "jpeg", "webp")
+        val candidates = root.walkTopDown()
+            .maxDepth(4)
+            .filter { it.isFile && it.extension.lowercase() in imageExts }
+            .filter { f -> !f.name.lowercase().startsWith("disabled") }
+            .toList()
+        if (candidates.isEmpty()) return null
+        return candidates.firstOrNull { f ->
+            val n = f.nameWithoutExtension.lowercase()
+            n.contains("preview") || n.contains("thumb") || n.contains("icon") || n.contains("cover")
+        } ?: candidates.first()
+    }
+
+    private fun sha256ShortOfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { fis ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val r = fis.read(buf)
+                if (r <= 0) break
+                digest.update(buf, 0, r)
+            }
+        }
+        return digest.digest().take(4).joinToString("") { "%02x".format(it) }
     }
 
     fun setModEnabled(context: Context, packageName: String, modId: String, enabled: Boolean) {

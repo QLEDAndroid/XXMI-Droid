@@ -55,11 +55,13 @@ if(ANDROID)
     add_library(xxmi_vk SHARED
         src/vk_hook_bootstrap.cpp
         src/xxmivk_runtime.cpp
+        src/xxmi_converter.cpp
         src/ipc_server.cpp
         src/jni_bridge.cpp
     )
     target_include_directories(xxmi_vk PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
     )
     target_compile_options(xxmi_vk PRIVATE
         -O2

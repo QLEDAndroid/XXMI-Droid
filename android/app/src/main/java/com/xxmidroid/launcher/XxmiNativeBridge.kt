@@ -7,4 +7,9 @@ object XxmiNativeBridge {
 
     external fun nativeInitRuntime(manifestPath: String): String
     external fun nativeRunVulkanProbe(): String
+    external fun nativeConvertModDir(
+        inputDir: String,
+        outputBundlePath: String,
+        targetGame: String,
+    ): String
 }
