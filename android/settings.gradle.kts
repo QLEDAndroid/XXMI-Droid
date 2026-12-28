@@ -24,6 +24,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "XXMI-Droid"
 include(":app")
-include(":black-reflection")
-include(":compiler")
-include(":Bcore")

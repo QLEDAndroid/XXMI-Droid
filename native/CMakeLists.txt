@@ -120,6 +120,46 @@ if(ANDROID)
         dl
         log
     )
+
+    add_library(ooz_kraken STATIC
+        third_party/ooz/kraken.cpp
+        third_party/ooz/bitknit.cpp
+        third_party/ooz/lzna.cpp
+    )
+    target_include_directories(ooz_kraken PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ooz"
+    )
+    target_compile_definitions(ooz_kraken PRIVATE OOZ_NO_MAIN)
+    target_compile_options(ooz_kraken PRIVATE
+        -O2
+        -fPIC
+        -Wno-unused-parameter
+        -Wno-sign-compare
+        -Wno-unused-variable
+        -Wno-unused-function
+    )
+
+    add_library(xxmi_blk SHARED
+        blk/src/xxmi_blk.cpp
+        blk/src/jni_blk_bridge.cpp
+    )
+    target_include_directories(xxmi_blk PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/blk/include"
+    )
+    target_compile_options(xxmi_blk PRIVATE
+        -O2
+        -Wall
+        -Wextra
+        -Werror
+    )
+    target_link_options(xxmi_blk PRIVATE
+        -Wl,-z,max-page-size=16384
+        -Wl,--gc-sections
+    )
+    target_link_libraries(xxmi_blk PRIVATE
+        ooz_kraken
+        log
+    )
 else()
     add_executable(test_xxmivk_reader
         tests/test_xxmivk_reader.cpp
@@ -132,4 +172,38 @@ else()
         -Wextra
         -Werror
     )
+
+    add_library(ooz_kraken_host STATIC
+        third_party/ooz/kraken.cpp
+        third_party/ooz/bitknit.cpp
+        third_party/ooz/lzna.cpp
+    )
+    target_include_directories(ooz_kraken_host PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ooz"
+    )
+    target_compile_definitions(ooz_kraken_host PRIVATE OOZ_NO_MAIN)
+    target_compile_options(ooz_kraken_host PRIVATE
+        -O2
+        -Wno-unused-parameter
+        -Wno-sign-compare
+        -Wno-unused-variable
+        -Wno-unused-function
+    )
+
+    add_executable(test_xxmi_blk
+        tests/test_xxmi_blk.cpp
+        blk/src/xxmi_blk.cpp
+    )
+    target_include_directories(test_xxmi_blk PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/blk/include"
+    )
+    target_compile_options(test_xxmi_blk PRIVATE
+        -Wall
+        -Wextra
+        -Werror
+    )
+    target_link_libraries(test_xxmi_blk PRIVATE
+        ooz_kraken_host
+    )
 endif()
+

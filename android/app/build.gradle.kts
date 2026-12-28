@@ -16,8 +16,8 @@ android {
         applicationId = "com.xxmidroid.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.4.5-dev"
+        versionCode = 14
+        versionName = "0.5.0-dev"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -63,6 +63,8 @@ android {
 
     buildFeatures {
         compose = true
+        aidl = true
+        buildConfig = true
     }
 
     externalNativeBuild {
@@ -73,8 +75,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":Bcore"))
-
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 

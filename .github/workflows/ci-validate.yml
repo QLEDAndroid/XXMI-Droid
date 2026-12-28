@@ -46,13 +46,13 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-29 \
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-android --target xxmi_vk shadowhook_nothing xxmi_zygisk -j"$(nproc)"
+          cmake --build build-android --target xxmi_vk shadowhook_nothing xxmi_zygisk xxmi_blk -j"$(nproc)"
 
       - name: Verify 16 KB ELF LOAD alignment (>= 0x4000)
         run: |
           NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           READELF="$(find "${NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"
-          for SO in build-android/libxxmi_vk.so build-android/libshadowhook_nothing.so build-android/libxxmi_zygisk.so; do
+          for SO in build-android/libxxmi_vk.so build-android/libshadowhook_nothing.so build-android/libxxmi_zygisk.so build-android/libxxmi_blk.so; do
             echo "=== Checking ${SO} ==="
             "${READELF}" -l "${SO}" | python3 -c '
           import sys
@@ -86,6 +86,7 @@ jobs:
             build-android/libxxmi_vk.so
             build-android/libshadowhook_nothing.so
             build-android/libxxmi_zygisk.so
+            build-android/libxxmi_blk.so
             build-android/xxmi-droid-zygisk.zip
           retention-days: 7
 
@@ -99,6 +100,7 @@ jobs:
             build-android/libxxmi_vk.so
             build-android/libshadowhook_nothing.so
             build-android/libxxmi_zygisk.so
+            build-android/libxxmi_blk.so
             build-android/xxmi-droid-zygisk.zip
 
   build-apk:
@@ -131,7 +133,7 @@ jobs:
           unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxxmi_vk.so"
           unzip -l "${APK}" | grep -q "lib/arm64-v8a/libshadowhook_nothing.so"
           unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxxmi_zygisk.so"
-          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libblackbox.so"
+          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxxmi_blk.so"
           unzip -l "${APK}" | grep -q "assets/xxmi-droid-zygisk.zip"
           NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           READELF="$(find "${NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"

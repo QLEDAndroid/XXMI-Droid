@@ -72,11 +72,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
-import top.niunaijun.blackbox.BlackBoxCore
 
 private val BgCanvas = Color(0xFF0D1017)
 private val BgCard = Color(0xFF131822)
@@ -119,49 +120,80 @@ private fun LauncherScreen() {
     var mods by remember(selectedGame) {
         mutableStateOf(ModStorage.listMods(context, selectedGame.packageName))
     }
-    var containerStatus by remember { mutableStateOf("Idle") }
+    var containerStatus by remember { mutableStateOf("Shizuku Static") }
     var convertingStatus by remember { mutableStateOf<String?>(null) }
     var envStatus by remember { mutableStateOf(EnvStatus(isRooted = false, zygiskActive = false)) }
     var showShizukuDialog by remember { mutableStateOf(false) }
-    val logs = remember { mutableStateListOf("XXMI-Droid :ui ready (ARM64, 16KB ELF)") }
+    var shizukuAvailable by remember { mutableStateOf(ShizukuBlkClient.isShizukuAvailable()) }
+    var shizukuPerm by remember { mutableStateOf(ShizukuBlkClient.hasShizukuPermission()) }
+    var shizukuUid by remember { mutableStateOf(-1) }
+    var keysPresent by remember(selectedGame) {
+        mutableStateOf(Mhy1KeyExtractor.loadKeys(context, selectedGame.packageName) != null)
+    }
+    var guardStatus by remember(selectedGame) {
+        mutableStateOf<StockGuardStatus?>(null)
+    }
+    var lastDiagResult by remember { mutableStateOf<BlockDiagnosticResult?>(null) }
+    val logs = remember { mutableStateListOf("XXMI-Droid 0.5.0-dev ready (Shizuku Static .blk + Zygisk Dual-Mode)") }
 
     fun appendLog(msg: String) {
         logs.add(0, msg)
-        if (logs.size > 30) logs.removeAt(logs.lastIndex)
+        if (logs.size > 40) logs.removeAt(logs.lastIndex)
     }
 
-    LaunchedEffect(Unit) {
+    suspend fun refreshBlkEngineState(pkg: String) {
+        withContext(Dispatchers.IO) {
+            val avail = ShizukuBlkClient.isShizukuAvailable()
+            val perm = ShizukuBlkClient.hasShizukuPermission()
+            val svc = if (perm) ShizukuBlkClient.getService(timeoutMs = 3000L) else null
+            val uid = svc?.let { runCatching { it.uid }.getOrDefault(-1) } ?: -1
+            if (svc != null && pkg == "com.HoYoverse.Nap") {
+                StockBlkGuard.ensureCleanStockBackup(context, svc, pkg)
+                    .onFailure { err ->
+                        withContext(Dispatchers.Main) { appendLog("StockGuard: ${err.message}") }
+                    }
+            }
+            val guard = StockBlkGuard.inspectGuardState(context, svc, pkg)
+            val hasKeys = Mhy1KeyExtractor.loadKeys(context, pkg) != null
+            withContext(Dispatchers.Main) {
+                shizukuAvailable = avail
+                shizukuPerm = perm
+                shizukuUid = uid
+                guardStatus = guard
+                keysPresent = hasKeys
+                if (guard.state == StockState.HALF_WIPED) {
+                    appendLog("WARNING: ${guard.message}")
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(selectedGame) {
         withContext(Dispatchers.IO) {
             val detected = RuntimeEnvironment.detect()
-            val recoveryMsg = GameDataVault.recoverIfNeeded(context)
             withContext(Dispatchers.Main) {
                 envStatus = detected
+                containerStatus = when {
+                    detected.isRooted && detected.zygiskActive -> "Zygisk Mode"
+                    else -> "Shizuku Static"
+                }
                 if (detected.isRooted) {
                     appendLog(
                         if (detected.zygiskActive) "Environment: Root + Zygisk active"
                         else "Environment: Rooted (Zygisk module not active)",
                     )
                 }
-                if (recoveryMsg != null) {
-                    appendLog(recoveryMsg)
-                }
             }
         }
+        refreshBlkEngineState(selectedGame.packageName)
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(selectedGame) {
         val permListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == 4040) {
                 if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    appendLog("Shizuku permission granted; tap ▶ Play to launch with zero-bloat Data Bridge")
-                    if (GameDataVault.hasPendingJournal(context)) {
-                        scope.launch(Dispatchers.IO) {
-                            val recoveryMsg = GameDataVault.recoverIfNeeded(context)
-                            if (recoveryMsg != null) {
-                                withContext(Dispatchers.Main) { appendLog(recoveryMsg) }
-                            }
-                        }
-                    }
+                    appendLog("Shizuku permission granted; binding BlkFileService (UID 2000)...")
+                    scope.launch { refreshBlkEngineState(selectedGame.packageName) }
                 } else {
                     appendLog("Shizuku permission denied")
                 }
@@ -170,15 +202,9 @@ private fun LauncherScreen() {
         val binderListener = Shizuku.OnBinderReceivedListener {
             scope.launch(Dispatchers.Main) {
                 appendLog("Shizuku binder connected")
+                shizukuAvailable = true
             }
-            if (GameDataVault.hasPendingJournal(context)) {
-                scope.launch(Dispatchers.IO) {
-                    val recoveryMsg = GameDataVault.recoverIfNeeded(context)
-                    if (recoveryMsg != null) {
-                        withContext(Dispatchers.Main) { appendLog(recoveryMsg) }
-                    }
-                }
-            }
+            scope.launch { refreshBlkEngineState(selectedGame.packageName) }
         }
         runCatching { Shizuku.addRequestPermissionResultListener(permListener) }
         runCatching { Shizuku.addBinderReceivedListenerSticky(binderListener) }
@@ -236,98 +262,93 @@ private fun LauncherScreen() {
         }.getOrDefault(false)
     }
 
-    fun launchUnrootedContainer(target: GameTarget, useDataBridge: Boolean) {
+    val importKeysLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val targetPkg = selectedGame.packageName
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val jsonText = context.contentResolver.openInputStream(uri)?.use {
+                        it.readBytes().toString(Charsets.UTF_8)
+                    } ?: error("Unable to read selected mhy1_keys.json")
+                    val imported = Mhy1KeyExtractor.importKeysJson(context, targetPkg, jsonText)
+                    withContext(Dispatchers.Main) {
+                        keysPresent = true
+                        appendLog("Imported mhy1_keys.json (source=${imported.source})")
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        appendLog("Key import failed: ${err.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    val saveBlkDiagLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        val diag = lastDiagResult
+        if (uri != null && diag != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val bytes = diag.textReport.toByteArray(Charsets.UTF_8)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: error("Unable to open SAF output stream")
+                    withContext(Dispatchers.Main) {
+                        appendLog("Saved Block Engine Diagnostic (${bytes.size} B)")
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        appendLog("Diag export failed: ${err.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchStockDirect(target: GameTarget, withShizukuPrep: Boolean) {
         scope.launch(Dispatchers.IO) {
-            var swappedToContainer = false
             runCatching {
-                if (useDataBridge) {
+                if (withShizukuPrep) {
                     withContext(Dispatchers.Main) {
-                        convertingStatus = "Bridging ${target.shortName} data via Shizuku..."
+                        convertingStatus = "Preparing ${target.shortName} via Shizuku Static .blk..."
                     }
-                    when (val swap = GameDataVault.prepareAndSwapToContainer(context, target.packageName)) {
-                        is SwapOutcome.Swapped -> {
-                            swappedToContainer = true
-                            withContext(Dispatchers.Main) {
-                                appendLog("Data Bridge: swapped ${swap.fileCount} files (${swap.totalKb / 1024} MB)")
+                    val svc = ShizukuBlkClient.getService(timeoutMs = 5000L)
+                        ?: error("Shizuku BlkFileService (UID 2000) failed to bind")
+                    if (target.packageName == "com.HoYoverse.Nap") {
+                        StockBlkGuard.ensureCleanStockBackup(context, svc, target.packageName)
+                            .onFailure { err ->
+                                withContext(Dispatchers.Main) { appendLog("StockGuard: ${err.message}") }
                             }
-                        }
-                        is SwapOutcome.SkippedEmpty -> {
-                            withContext(Dispatchers.Main) {
-                                appendLog("Data Bridge: ${swap.reason}")
+                        val guard = StockBlkGuard.inspectGuardState(context, svc, target.packageName)
+                        withContext(Dispatchers.Main) {
+                            guardStatus = guard
+                            if (guard.state == StockState.HALF_WIPED || guard.state == StockState.GAME_UPDATED) {
+                                appendLog("StockGuard: ${guard.message}")
                             }
-                        }
-                        is SwapOutcome.Conflict -> {
-                            error(swap.message)
-                        }
-                        is SwapOutcome.Error -> {
-                            error(swap.message)
                         }
                     }
                 }
 
-                BlackBoxCore.getBPackageManager().forceReinitialize()
-                val bb = BlackBoxCore.get()
-                val isRegisteredInBcore = bb.isInstalled(target.packageName, 0) &&
-                    bb.getInstalledApplications(0, 0).any { it.packageName == target.packageName }
-                if (!isRegisteredInBcore) {
-                    withContext(Dispatchers.Main) {
-                        convertingStatus = "Cloning ${target.shortName} into userspace container..."
-                        containerStatus = "Cloning"
-                    }
-                    val installRes = bb.installPackageAsUser(target.packageName, 0)
-                    withContext(Dispatchers.Main) {
-                        appendLog("installPackageAsUser(${target.packageName}): success=${installRes.success}, msg=${installRes.msg}")
-                    }
-                    if (!installRes.success) {
-                        error("Container install failed: ${installRes.msg}")
-                    }
-                    withContext(Dispatchers.Main) {
-                        appendLog("Registered ${target.packageName} in :Bcore user 0")
-                    }
-                }
-
-                if (bb.isSupportGms && !bb.isInstallGms(0)) {
-                    runCatching {
-                        val gmsRes = bb.installGms(0)
-                        withContext(Dispatchers.Main) {
-                            appendLog("installGms(0): success=${gmsRes.success}, msg=${gmsRes.msg}")
-                        }
-                    }.onFailure { err ->
-                        withContext(Dispatchers.Main) {
-                            appendLog("installGms(0): skipped (${err.message})")
-                        }
-                    }
-                }
+                val hostLaunch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    ?: error("No launch intent for ${target.packageName}")
 
                 withContext(Dispatchers.Main) {
-                    convertingStatus = "Launching ${target.shortName} in userspace..."
-                }
-                val launched = bb.launchApk(target.packageName, 0)
-                if (launched) {
-                    if (swappedToContainer) {
-                        GameSessionGuardService.start(context, target.packageName)
-                    }
-                    withContext(Dispatchers.Main) {
-                        convertingStatus = null
-                        containerStatus = "Hook Ready"
-                        appendLog("Launched ${target.packageName} via :Bcore (user 0)")
-                    }
-                } else {
-                    error("launchApk returned false for ${target.packageName}")
+                    convertingStatus = null
+                    containerStatus = if (withShizukuPrep) "Shizuku Static" else "Stock Direct"
+                    appendLog("Launching stock ${target.packageName} directly (no BlackBox / no data swap)")
+                    context.startActivity(hostLaunch)
                 }
             }.onFailure { err ->
-                val revertNote = if (swappedToContainer) {
-                    GameDataVault.revertToHost(context).fold(
-                        onSuccess = { msg -> " | $msg" },
-                        onFailure = { revErr -> " | revert failed: ${revErr.message}" },
-                    )
-                } else {
-                    ""
-                }
                 withContext(Dispatchers.Main) {
                     convertingStatus = null
                     containerStatus = "Error"
-                    appendLog("Launch failed: ${err.message}$revertNote")
+                    appendLog("Launch failed: ${err.message}")
                 }
             }
         }
@@ -378,11 +399,11 @@ private fun LauncherScreen() {
             containerColor = BgCard,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
-            title = { Text("Shizuku Recommended") },
+            title = { Text("Shizuku Required for Static .blk") },
             text = {
                 Text(
-                    "Shizuku is not running. Without Shizuku, the userspace container cannot move " +
-                        "existing game data and may require ~30 GB of duplicate downloads.",
+                    "Shizuku is not running. Start Shizuku (UID 2000) to enable Static .blk patching " +
+                        "and Stock Backup/Restore, or launch stock ${selectedGame.shortName} directly.",
                     fontSize = 13.sp,
                 )
             },
@@ -407,11 +428,10 @@ private fun LauncherScreen() {
                 TextButton(
                     onClick = {
                         showShizukuDialog = false
-                        appendLog("Launching ${selectedGame.packageName} isolated (without Data Bridge)")
-                        launchUnrootedContainer(selectedGame, useDataBridge = false)
+                        launchStockDirect(selectedGame, withShizukuPrep = false)
                     },
                 ) {
-                    Text("Continue Isolated", color = AmberWarn)
+                    Text("Launch Stock", color = AmberWarn)
                 }
             },
         )
@@ -485,11 +505,11 @@ private fun LauncherScreen() {
                                 return@runCatching
                             }
 
-                            if (GameDataVault.hasShizukuPermission()) {
-                                launchUnrootedContainer(target, useDataBridge = true)
-                            } else if (GameDataVault.isShizukuAvailable()) {
+                            if (ShizukuBlkClient.hasShizukuPermission()) {
+                                launchStockDirect(target, withShizukuPrep = true)
+                            } else if (ShizukuBlkClient.isShizukuAvailable()) {
                                 withContext(Dispatchers.Main) {
-                                    appendLog("Requesting Shizuku permission for zero-bloat Data Bridge...")
+                                    appendLog("Requesting Shizuku permission for Static .blk Engine...")
                                     Shizuku.requestPermission(4040)
                                 }
                             } else {
@@ -635,41 +655,244 @@ private fun LauncherScreen() {
             }
 
             if (activeTab == "Health") {
-                Surface(
-                    color = BgCard,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, BorderSubtle),
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    // 1. Shizuku & mhy1 Keys Setup Card
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = "DIAGNOSTICS & DEVICE HEALTH",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Collects device model, Android SDK, OS page size, ShadowHook Vulkan probe, @xxmi_droid_ipc self-test, and bounded logcat for this PID.",
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                        )
-                        Button(
-                            onClick = { saveReportLauncher.launch("xxmi_report.txt") },
-                            colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Save Report (xxmi_report.txt)",
-                                color = Color.White,
-                                fontSize = 14.sp,
+                                text = "SHIZUKU STATIC .BLK ENGINE",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            val shizukuText = when {
+                                shizukuUid >= 0 -> "Connected (UID $shizukuUid)"
+                                shizukuPerm -> "Permission granted (binding...)"
+                                shizukuAvailable -> "Running (permission needed)"
+                                else -> "Not running"
+                            }
+                            Text(
+                                text = "Shizuku: $shizukuText • mhy1_keys.json: ${if (keysPresent) "Ready" else "Missing"}",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (!shizukuPerm && shizukuAvailable) {
+                                            Shizuku.requestPermission(4040)
+                                        } else {
+                                            scope.launch { refreshBlkEngineState(selectedGame.packageName) }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = if (!shizukuPerm && shizukuAvailable) "Grant Shizuku" else "Refresh Shizuku",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            val svc = ShizukuBlkClient.getService(3000L)
+                                            val hdr = svc?.readBlockSlice(StockBlkGuard.remoteIndexPath(selectedGame.packageName), 0L, 64)
+                                            val res = runCatching {
+                                                Mhy1KeyExtractor.extractFromInstalledGame(context, selectedGame.packageName, hdr)
+                                            }.getOrElse { err ->
+                                                ExtractionResult(null, 0, 0, 0, 0, false, "Error: ${err.message}")
+                                            }
+                                            res.keys?.let { Mhy1KeyExtractor.saveKeys(context, selectedGame.packageName, it) }
+                                            withContext(Dispatchers.Main) {
+                                                keysPresent = res.keys != null || keysPresent
+                                                appendLog("KeyExtract: ${res.message} (sbox=${res.sboxCandidates}, xrefs=${res.xrefCount})")
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Extract Keys", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
+                            TextButton(
+                                onClick = { importKeysLauncher.launch(arrayOf("application/json", "*/*")) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    text = "Import mhy1_keys.json (Manual Fallback)",
+                                    color = CobaltPrimary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    // 2. Stock Backup & Recovery Guard Card
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (guardStatus?.state == StockState.HALF_WIPED) Color(0xFFEF4444) else BorderSubtle,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "STOCK BACKUP & RECOVERY GUARD",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = guardStatus?.message ?: "Checking stock guard...",
+                                color = if (guardStatus?.state == StockState.HALF_WIPED) AmberWarn else TextPrimary,
+                                fontSize = 12.sp,
+                            )
+                            val ver = guardStatus?.resVersionPersist.orEmpty()
+                            if (ver.isNotBlank()) {
+                                Text(
+                                    text = "res_version_persist: $ver",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        val svc = ShizukuBlkClient.getService(5000L)
+                                        if (svc == null) {
+                                            withContext(Dispatchers.Main) {
+                                                appendLog("Restore failed: Shizuku UID 2000 not connected")
+                                            }
+                                            return@launch
+                                        }
+                                        val res = StockBlkGuard.restoreCleanStock(context, svc, selectedGame.packageName)
+                                        val updated = StockBlkGuard.inspectGuardState(context, svc, selectedGame.packageName)
+                                        withContext(Dispatchers.Main) {
+                                            guardStatus = updated
+                                            res.onSuccess { msg -> appendLog(msg) }
+                                                .onFailure { err -> appendLog("Restore failed: ${err.message}") }
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AmberWarn),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Restore Clean Stock ZZZ",
+                                    color = Color.Black,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Block Engine Diagnostic & Reports Card
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "DIAGNOSTICS & DEVICE HEALTH",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Button(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        withContext(Dispatchers.Main) {
+                                            convertingStatus = "Running Block Engine Diagnostic..."
+                                        }
+                                        val res = BlockEngineDiagnostic.runAll(context, selectedGame.packageName)
+                                        withContext(Dispatchers.Main) {
+                                            convertingStatus = null
+                                            lastDiagResult = res
+                                            appendLog(res.summaryLine)
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Run Block Engine Diagnostic",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (lastDiagResult != null) {
+                                Text(
+                                    text = lastDiagResult!!.summaryLine,
+                                    color = EmeraldSafe,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                                Button(
+                                    onClick = { saveBlkDiagLauncher.launch("xxmi_blk_diag.txt") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Export Block Diagnostic Report",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { saveReportLauncher.launch("xxmi_report.txt") },
+                                colors = ButtonDefaults.buttonColors(containerColor = BgElevated),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Save Hook Report (xxmi_report.txt)",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }

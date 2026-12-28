@@ -6,7 +6,6 @@ import android.util.Log
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuRemoteProcess
-import top.niunaijun.blackbox.BlackBoxCore
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
