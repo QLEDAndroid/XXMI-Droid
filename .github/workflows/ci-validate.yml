@@ -109,13 +109,33 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Verify native libraries inside app-debug.apk
+      - name: Verify native libraries & 16 KB ELF alignment inside app-debug.apk
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          unzip -l "${APK}" | grep -E "lib/arm64-v8a/lib(xxmi_vk|shadowhook_nothing)\.so"
+          unzip -l "${APK}" | grep -E "lib/arm64-v8a/.*\.so"
           unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxxmi_vk.so"
           unzip -l "${APK}" | grep -q "lib/arm64-v8a/libshadowhook_nothing.so"
-          echo "Verified both libxxmi_vk.so and libshadowhook_nothing.so in APK"
+          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libblackbox.so"
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          READELF="$(find "${NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"
+          TMP_SO_DIR="$(mktemp -d)"
+          unzip -q -o "${APK}" "lib/arm64-v8a/*.so" -d "${TMP_SO_DIR}"
+          for SO in "${TMP_SO_DIR}"/lib/arm64-v8a/*.so; do
+            echo "=== Checking ${SO} ==="
+            "${READELF}" -l "${SO}" | python3 -c '
+          import sys
+          lines = sys.stdin.read().splitlines()
+          loads = [l for l in lines if l.strip().startswith("LOAD")]
+          assert loads, "No LOAD segments found!"
+          for l in loads:
+              align = int(l.split()[-1], 16)
+              print(l)
+              assert align >= 0x4000, f"LOAD segment alignment {hex(align)} < 0x4000"
+          print(f"Verified {len(loads)} LOAD segments >= 0x4000 (16 KB)")
+          '
+          done
+          rm -rf "${TMP_SO_DIR}"
+          echo "Verified all arm64-v8a .so in APK are 16 KB aligned"
 
       - name: Upload Debug APK workflow artifact
         uses: actions/upload-artifact@v4

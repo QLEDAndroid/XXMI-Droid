@@ -12,8 +12,8 @@ android {
         applicationId = "com.xxmidroid.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.1-dev"
+        versionCode = 5
+        versionName = "0.3.0-dev"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -69,6 +69,8 @@ android {
 }
 
 dependencies {
+    implementation(project(":Bcore"))
+
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
 

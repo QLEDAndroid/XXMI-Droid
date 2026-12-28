@@ -2,12 +2,12 @@
 
 - **Architecture**: XXMI-Droid Hybrid Option 1 (Zero Root, Zero Modified APKs, Zero Android VMs).
 - **Verified Working**:
-  - Phase 1 + 2A hardware verification on Xiaomi Pad 6 (`pipa`, Android 14, Adreno 650) PASSED (`gipa_hits=10`, `gdpa_hits=2`, `hooks_ok=true`, real PC mod `N25 Miku - Robin` converted on-device: 43 assets, 27 rules, 2 `$vars`).
-  - Phase 2B (`dev-0.2.1`):
-    - Fixed `\/` JSON unescaping in `xxmivk_runtime.cpp` (`active_manifest.json` paths like `mods\/...\/bundle.xxmivk` mmap cleanly).
-    - Implemented `XxmiRuntime::evaluate_draw(...)` 8-byte bytecode VM (`CMP_VAR_EQ`, `CMP_DRAW_TYPE`, `JMP_IF_FALSE`, `JMP`, `SET_VAR`, `BIND_VB`, `BIND_IB`, `BIND_RAW_TEX`, `STAGE_SEM_TEX`, `APPLY_SEM_TEX`, `SKIP_DRAW`) + atomic `draws_seen`/`draws_matched`/`draws_skipped`/`dispatches_seen` counters.
-    - Intercepted and forwarded all 9 Vulkan device dispatch hooks (`vkCreateBuffer`, `vkDestroyBuffer`, `vkCreateImage`, `vkDestroyImage`, `vkCmdBindVertexBuffers`, `vkCmdBindIndexBuffer`, `vkCmdBindDescriptorSets`, `vkCmdDrawIndexed`, `vkCmdDispatch`) in `vk_hook_bootstrap.cpp` and queried them in `nativeRunVulkanProbe()`.
-    - Verified via `python3 -m unittest discover -s tests -v`.
+  - Phase 1 + 2A + 2B hardware verification on Xiaomi Pad 6 (`pipa`, Android 14, Adreno 650) PASSED (`hooks_ok=true`, `gipa_hits=10`, `gdpa_hits=9`, `bundles=1`, `assets=43`, `rules=27`, `vars=2`, live `$var` sliders + `@xxmi_droid_ipc` PASS).
+  - Phase 2C (`dev-0.3.0`):
+    - Vendored Apache-2.0 `ALEX5402/NewBlackbox` (`:Bcore`, `:black-reflection`, `:compiler`, `android/NEWBLACKBOX_LICENSE`), restricted to `arm64-v8a` with `-Wl,-z,max-page-size=16384`.
+    - Added `XxmiApplication` (`AndroidManifest.xml`) initializing `BlackBoxCore` and injecting `XxmiNativeBridge.nativeInitRuntime(manifestPath)` inside `beforeCreateApplication(...)` before game `Application.onCreate()`.
+    - Wired `▶ Play` to clone/install (`installPackageAsUser`) and launch (`launchApk`) installed target games in userspace container user 0, plus a compact `Probe` button for `GameContainerActivity`.
+    - Added `XXMI_VK` `ANDROID_LOG_INFO` milestones (first `gdpa` per `VkDevice` + 1st/100th/1000th `vkCmdDrawIndexed` / `vkCmdDispatch`) and extended CI `build-apk` to verify 16 KB ELF `LOAD` alignment for all `lib/arm64-v8a/*.so` inside `app-debug.apk`.
 - **Next Milestone (Phase 3)**:
-  1. Re-test `dev-0.2.1` (`versionCode=4`, `0.2.1-dev`) on Xiaomi Pad 6: verify `N25 Miku - Robin` mmaps (`bundles=1, rules=27, vars=2`), Look & Options populates live `$var` sliders, and all 9 device hooks register via `gdpa`.
-  2. Integrate `NewBlackbox`-based `:game` container host and live Vulkan buffer/image replacement in `vkCmdDrawIndexed`.
+  1. Test `dev-0.3.0` (`versionCode=5`, `0.3.0-dev`) on Xiaomi Pad 6 against an installed game / minimal Unity Vulkan test APK in `:Bcore` userspace and verify `XXMI_APP` + `XXMI_VK` logs in `logcat` / `xxmi_report.txt`.
+  2. Implement live Vulkan buffer/image descriptor replacement inside `vkCmdDrawIndexed` / `vkCmdDispatch`.

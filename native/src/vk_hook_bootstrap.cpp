@@ -12,7 +12,11 @@
 
 // Link against ByteDance ShadowHook on Android NDK (arm64-v8a, -Wl,-z,max-page-size=16384)
 #ifdef __ANDROID__
+#include <android/log.h>
 #include <shadowhook.h>
+#define XXMI_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "XXMI_VK", __VA_ARGS__)
+#else
+#define XXMI_LOGI(...) ((void)0)
 #endif
 
 struct DeviceDispatch {
@@ -216,9 +220,17 @@ static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdBindDescriptorSets(
     }
 }
 
+static std::atomic<uint64_t> g_draw_calls{0};
+static std::atomic<uint64_t> g_dispatch_calls{0};
+
 static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDispatch(
     VkCommandBuffer cmd, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
 {
+    const uint64_t n = g_dispatch_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || n == 100 || n == 1000) {
+        XXMI_LOGI("vkCmdDispatch milestone #%llu (groups=%ux%ux%u)",
+                  static_cast<unsigned long long>(n), groupCountX, groupCountY, groupCountZ);
+    }
     if (XxmiRuntime* rt = g_runtime_ptr.load(std::memory_order_acquire)) {
         rt->record_dispatch();
     }
@@ -233,6 +245,11 @@ static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDrawIndexed(
     VkCommandBuffer cmd, uint32_t indexCount, uint32_t instanceCount,
     uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance)
 {
+    const uint64_t n = g_draw_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || n == 100 || n == 1000) {
+        XXMI_LOGI("vkCmdDrawIndexed milestone #%llu (indexCount=%u firstIndex=%u)",
+                  static_cast<unsigned long long>(n), indexCount, firstIndex);
+    }
     CmdBindState st{};
     const DeviceDispatch dd = get_cmd_dispatch_copy(cmd, st);
 
@@ -268,6 +285,14 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
     SHADOWHOOK_STACK_SCOPE();
 #endif
     g_gdpa_hits.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        if (g_device_dispatch.find(device) == g_device_dispatch.end()) {
+            g_device_dispatch[device] = DeviceDispatch{};
+            XXMI_LOGI("First vkGetDeviceProcAddr for VkDevice=%p (sym=%s)",
+                      static_cast<void*>(device), pName ? pName : "<null>");
+        }
+    }
     PFN_vkVoidFunction real_fn = g_orig_gdpa(device, pName);
     if (!real_fn || !pName) return real_fn;
 

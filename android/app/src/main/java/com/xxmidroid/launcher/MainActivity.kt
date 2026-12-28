@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.niunaijun.blackbox.BlackBoxCore
 
 private val BgCanvas = Color(0xFF0D1017)
 private val BgCard = Color(0xFF131822)
@@ -204,6 +205,71 @@ private fun LauncherScreen() {
                     }
                 },
                 onPlayClick = {
+                    val target = selectedGame
+                    val enabledMods = mods
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            val manifest = ModStorage.writeActiveManifestAtomic(
+                                context,
+                                target.packageName,
+                                enabledMods,
+                            )
+                            withContext(Dispatchers.Main) {
+                                appendLog("Wrote ${manifest.name} (${enabledMods.count { it.enabled }} enabled)")
+                            }
+                            if (!isInstalled) {
+                                withContext(Dispatchers.Main) {
+                                    containerStatus = "Hook Ready"
+                                    appendLog("${target.packageName} not installed on host; opening :game Probe")
+                                    val intent = Intent(context, GameContainerActivity::class.java).apply {
+                                        putExtra("target_package", target.packageName)
+                                        putExtra("target_short", target.shortName)
+                                        putExtra("manifest_path", manifest.absolutePath)
+                                    }
+                                    context.startActivity(intent)
+                                }
+                                return@runCatching
+                            }
+
+                            val bb = BlackBoxCore.get()
+                            if (!bb.isInstalled(target.packageName, 0)) {
+                                withContext(Dispatchers.Main) {
+                                    convertingStatus = "Cloning ${target.shortName} into userspace container..."
+                                    containerStatus = "Cloning"
+                                }
+                                val installRes = bb.installPackageAsUser(target.packageName, 0)
+                                if (!installRes.success) {
+                                    error("Container install failed: ${installRes.msg}")
+                                }
+                                withContext(Dispatchers.Main) {
+                                    appendLog("Registered ${target.packageName} in :Bcore user 0")
+                                }
+                            }
+
+                            withContext(Dispatchers.Main) {
+                                convertingStatus = "Launching ${target.shortName} in userspace..."
+                            }
+                            val launched = bb.launchApk(target.packageName, 0)
+                            withContext(Dispatchers.Main) {
+                                convertingStatus = null
+                                if (launched) {
+                                    containerStatus = "Hook Ready"
+                                    appendLog("Launched ${target.packageName} via :Bcore (user 0)")
+                                } else {
+                                    containerStatus = "Error"
+                                    appendLog("launchApk returned false for ${target.packageName}")
+                                }
+                            }
+                        }.onFailure { err ->
+                            withContext(Dispatchers.Main) {
+                                convertingStatus = null
+                                containerStatus = "Error"
+                                appendLog("Launch failed: ${err.message}")
+                            }
+                        }
+                    }
+                },
+                onProbeClick = {
                     runCatching {
                         val manifest = ModStorage.writeActiveManifestAtomic(
                             context,
@@ -211,7 +277,7 @@ private fun LauncherScreen() {
                             mods,
                         )
                         containerStatus = "Hook Ready"
-                        appendLog("Wrote ${manifest.name} (${mods.count { it.enabled }} enabled)")
+                        appendLog("Opening :game Probe (${mods.count { it.enabled }} enabled)")
                         val intent = Intent(context, GameContainerActivity::class.java).apply {
                             putExtra("target_package", selectedGame.packageName)
                             putExtra("target_short", selectedGame.shortName)
@@ -220,7 +286,7 @@ private fun LauncherScreen() {
                         context.startActivity(intent)
                     }.onFailure { err ->
                         containerStatus = "Error"
-                        appendLog("Launch failed: ${err.message}")
+                        appendLog("Probe failed: ${err.message}")
                     }
                 },
             )
@@ -540,6 +606,7 @@ private fun PersistentTopBar(
     onSelectGame: (GameTarget) -> Unit,
     onImportClick: () -> Unit,
     onPlayClick: () -> Unit,
+    onProbeClick: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -615,8 +682,26 @@ private fun PersistentTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = "Import .xxmivk",
+                        contentDescription = "Import .zip or .xxmivk",
                         tint = TextPrimary,
+                    )
+                }
+
+                // Compact Probe CTA
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BgElevated)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { onProbeClick() }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Probe",
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
 
@@ -625,7 +710,7 @@ private fun PersistentTopBar(
                     onClick = onPlayClick,
                     colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
