@@ -5,7 +5,7 @@ object XxmiNativeBridge {
         System.loadLibrary("xxmi_vk")
     }
 
-    external fun nativeInitRuntime(manifestPath: String): String
+    external fun nativeInitRuntime(manifestPath: String, startIpc: Boolean = true): String
     external fun nativeRunVulkanProbe(): String
     external fun nativeConvertModDir(
         inputDir: String,

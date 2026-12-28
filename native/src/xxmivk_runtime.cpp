@@ -162,6 +162,24 @@ bool extract_json_string_field(const std::string& obj, const char* key, std::str
     return true;
 }
 
+bool extract_json_int64_field(const std::string& obj, const char* key, int64_t& out) {
+    const std::string pattern = std::string("\"") + key + "\"";
+    size_t pos = obj.find(pattern);
+    if (pos == std::string::npos) return false;
+    pos = obj.find(':', pos + pattern.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t' || obj[pos] == '\n' || obj[pos] == '\r')) {
+        ++pos;
+    }
+    if (pos >= obj.size()) return false;
+    char* endptr = nullptr;
+    const long long val = std::strtoll(obj.c_str() + pos, &endptr, 10);
+    if (endptr == obj.c_str() + pos) return false;
+    out = static_cast<int64_t>(val);
+    return true;
+}
+
 std::vector<ManifestEntry> parse_manifest_bundles(const std::string& json_text) {
     std::vector<ManifestEntry> result;
     const size_t key_pos = json_text.find("\"enabled_bundles\"");
@@ -371,6 +389,13 @@ bool XxmiRuntime::load_manifest(
     ss << ifs.rdbuf();
     const std::string json_text = ss.str();
     const std::string base_dir = parent_dir(manifest_path);
+
+    int64_t parsed_uid = -1;
+    if (extract_json_int64_field(json_text, "launcher_uid", parsed_uid) && parsed_uid >= 0) {
+        launcher_uid_.store(parsed_uid, std::memory_order_relaxed);
+    } else {
+        launcher_uid_.store(-1, std::memory_order_relaxed);
+    }
 
     auto entries = parse_manifest_bundles(json_text);
     std::vector<std::unique_ptr<LoadedBundle>> next_bundles;

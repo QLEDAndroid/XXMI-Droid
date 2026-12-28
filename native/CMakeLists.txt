@@ -99,6 +99,27 @@ if(ANDROID)
         -nostartfiles
         -nodefaultlibs
     )
+
+    add_library(xxmi_zygisk SHARED
+        zygisk/xxmi_zygisk.cpp
+    )
+    target_include_directories(xxmi_zygisk PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/zygisk"
+    )
+    target_compile_options(xxmi_zygisk PRIVATE
+        -O2
+        -Wall
+        -Wextra
+        -Werror
+    )
+    target_link_options(xxmi_zygisk PRIVATE
+        -Wl,-z,max-page-size=16384
+        -Wl,--gc-sections
+    )
+    target_link_libraries(xxmi_zygisk PRIVATE
+        dl
+        log
+    )
 else()
     add_executable(test_xxmivk_reader
         tests/test_xxmivk_reader.cpp

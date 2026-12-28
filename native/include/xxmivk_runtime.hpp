@@ -74,6 +74,7 @@ public:
 
     RuntimeStats get_stats() const;
     std::string get_vars_json() const;
+    int64_t launcher_uid() const { return launcher_uid_.load(std::memory_order_relaxed); }
 
     static uint64_t blake2b_64(const uint8_t* data, size_t len);
 
@@ -86,6 +87,7 @@ private:
 
     mutable std::mutex mu_;
     std::vector<std::unique_ptr<LoadedBundle>> bundles_;
+    std::atomic<int64_t> launcher_uid_{-1};
     std::atomic<uint64_t> draws_seen_{0};
     std::atomic<uint64_t> draws_matched_{0};
     std::atomic<uint64_t> draws_skipped_{0};

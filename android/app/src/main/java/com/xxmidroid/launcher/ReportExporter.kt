@@ -25,7 +25,7 @@ object ReportExporter {
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date())
 
         val resolvedInit = initJson ?: runCatching {
-            XxmiNativeBridge.nativeInitRuntime("")
+            XxmiNativeBridge.nativeInitRuntime("", startIpc = false)
         }.getOrElse { """{"error":"${it.message}"}""" }
 
         val resolvedProbe = probeJson ?: runCatching {

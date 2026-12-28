@@ -146,8 +146,13 @@ void IpcServer::server_loop() {
 
         ucred cred{};
         socklen_t cred_len = sizeof(cred);
-        if (::getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 ||
-            cred.uid != ::getuid()) {
+        const int64_t allowed_launcher_uid = (runtime_ != nullptr) ? runtime_->launcher_uid() : -1;
+        const bool uid_ok =
+            (::getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) == 0) &&
+            (cred.uid == ::getuid() ||
+             (allowed_launcher_uid >= 0 &&
+              static_cast<int64_t>(cred.uid) == allowed_launcher_uid));
+        if (!uid_ok) {
             ::close(client_fd);
             continue;
         }

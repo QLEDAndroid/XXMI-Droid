@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
         ofs << "{\n"
             << "  \"schema_version\": 1,\n"
             << "  \"package_name\": \"com.xxmidroid.vktest\",\n"
+            << "  \"enabled\": true,\n"
+            << "  \"launcher_uid\": 10255,\n"
             << "  \"enabled_bundles\": [\n"
             << "    {\"mod_id\": \"test_mod\", \"path\": \"" << escaped_bundle_path << "\", \"priority\": 0}\n"
             << "  ]\n"
@@ -50,6 +52,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> warnings;
     assert(runtime.load_manifest(manifest_path, warnings));
     assert(warnings.empty());
+    assert(runtime.launcher_uid() == 10255);
 
     const RuntimeStats st = runtime.get_stats();
     assert(st.loaded_bundles == 1);
@@ -79,9 +82,11 @@ int main(int argc, char** argv) {
     assert(st_after.draws_matched == 2);
     assert(st_after.draws_skipped == 1);
 
-    // Test abstract Unix socket IPC server roundtrip
+    // Test abstract Unix socket IPC server roundtrip (and startIpc=false non-binding state)
     IpcServer server;
+    assert(!server.is_running());
     assert(server.start(&runtime, manifest_path, true));
+    assert(server.is_running());
 
     int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
     assert(sock >= 0);

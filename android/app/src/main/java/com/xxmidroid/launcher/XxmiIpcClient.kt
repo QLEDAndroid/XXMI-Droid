@@ -19,7 +19,9 @@ data class IpcVarEntry(
     val step: Float,
 )
 
-class XxmiIpcClient : Closeable {
+class XxmiIpcClient(
+    private val targetUid: Int = Process.myUid(),
+) : Closeable {
     companion object {
         private const val MAGIC = 0x494D5858
         private const val VERSION: Short = 1
@@ -37,7 +39,7 @@ class XxmiIpcClient : Closeable {
         if (socket?.isConnected == true) return true
         return runCatching {
             val s = LocalSocket(LocalSocket.SOCKET_STREAM)
-            val name = "xxmi_droid_ipc_${Process.myUid()}"
+            val name = "xxmi_droid_ipc_$targetUid"
             s.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT))
             s.soTimeout = 1500
             socket = s

@@ -3,6 +3,7 @@ package com.xxmidroid.launcher
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -47,8 +49,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 import top.niunaijun.blackbox.BlackBoxCore
 
 private val BgCanvas = Color(0xFF0D1017)
@@ -115,11 +121,67 @@ private fun LauncherScreen() {
     }
     var containerStatus by remember { mutableStateOf("Idle") }
     var convertingStatus by remember { mutableStateOf<String?>(null) }
+    var envStatus by remember { mutableStateOf(EnvStatus(isRooted = false, zygiskActive = false)) }
+    var showShizukuDialog by remember { mutableStateOf(false) }
     val logs = remember { mutableStateListOf("XXMI-Droid :ui ready (ARM64, 16KB ELF)") }
 
     fun appendLog(msg: String) {
         logs.add(0, msg)
         if (logs.size > 30) logs.removeAt(logs.lastIndex)
+    }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            val detected = RuntimeEnvironment.detect()
+            val recoveryMsg = GameDataVault.recoverIfNeeded(context)
+            withContext(Dispatchers.Main) {
+                envStatus = detected
+                if (detected.isRooted) {
+                    appendLog(
+                        if (detected.zygiskActive) "Environment: Root + Zygisk active"
+                        else "Environment: Rooted (Zygisk module not active)",
+                    )
+                }
+                if (recoveryMsg != null) {
+                    appendLog(recoveryMsg)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val listener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode == 4040) {
+                if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    appendLog("Shizuku permission granted; tap ▶ Play to launch with zero-bloat Data Bridge")
+                } else {
+                    appendLog("Shizuku permission denied")
+                }
+            }
+        }
+        runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+        onDispose {
+            runCatching { Shizuku.removeRequestPermissionResultListener(listener) }
+        }
+    }
+
+    val exportZygiskLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val bytes = RuntimeEnvironment.exportZygiskModule(context, uri)
+                    withContext(Dispatchers.Main) {
+                        appendLog("Exported xxmi-droid-zygisk.zip ($bytes B) — flash in Magisk/KSU/APatch and reboot")
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        appendLog("Zygisk export failed: ${err.message}")
+                    }
+                }
+            }
+        }
     }
 
     val saveReportLauncher = rememberLauncherForActivityResult(
@@ -149,6 +211,92 @@ private fun LauncherScreen() {
             )
             true
         }.getOrDefault(false)
+    }
+
+    fun launchUnrootedContainer(target: GameTarget, useDataBridge: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (useDataBridge) {
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = "Bridging ${target.shortName} data via Shizuku..."
+                    }
+                    when (val swap = GameDataVault.prepareAndSwapToContainer(context, target.packageName)) {
+                        is SwapOutcome.Swapped -> {
+                            GameSessionGuardService.start(context, target.packageName)
+                            withContext(Dispatchers.Main) {
+                                appendLog("Data Bridge: swapped ${swap.fileCount} files (${swap.totalBytes / (1024 * 1024)} MB)")
+                            }
+                        }
+                        is SwapOutcome.SkippedEmpty -> {
+                            withContext(Dispatchers.Main) {
+                                appendLog("Data Bridge: ${swap.reason}")
+                            }
+                        }
+                        is SwapOutcome.Conflict -> {
+                            error(swap.message)
+                        }
+                        is SwapOutcome.Error -> {
+                            error(swap.message)
+                        }
+                    }
+                }
+
+                BlackBoxCore.getBPackageManager().forceReinitialize()
+                val bb = BlackBoxCore.get()
+                val isRegisteredInBcore = bb.isInstalled(target.packageName, 0) &&
+                    bb.getInstalledApplications(0, 0).any { it.packageName == target.packageName }
+                if (!isRegisteredInBcore) {
+                    withContext(Dispatchers.Main) {
+                        convertingStatus = "Cloning ${target.shortName} into userspace container..."
+                        containerStatus = "Cloning"
+                    }
+                    val installRes = bb.installPackageAsUser(target.packageName, 0)
+                    withContext(Dispatchers.Main) {
+                        appendLog("installPackageAsUser(${target.packageName}): success=${installRes.success}, msg=${installRes.msg}")
+                    }
+                    if (!installRes.success) {
+                        error("Container install failed: ${installRes.msg}")
+                    }
+                    withContext(Dispatchers.Main) {
+                        appendLog("Registered ${target.packageName} in :Bcore user 0")
+                    }
+                }
+
+                if (bb.isSupportGms && !bb.isInstallGms(0)) {
+                    runCatching {
+                        val gmsRes = bb.installGms(0)
+                        withContext(Dispatchers.Main) {
+                            appendLog("installGms(0): success=${gmsRes.success}, msg=${gmsRes.msg}")
+                        }
+                    }.onFailure { err ->
+                        withContext(Dispatchers.Main) {
+                            appendLog("installGms(0): skipped (${err.message})")
+                        }
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    convertingStatus = "Launching ${target.shortName} in userspace..."
+                }
+                val launched = bb.launchApk(target.packageName, 0)
+                withContext(Dispatchers.Main) {
+                    convertingStatus = null
+                    if (launched) {
+                        containerStatus = "Hook Ready"
+                        appendLog("Launched ${target.packageName} via :Bcore (user 0)")
+                    } else {
+                        containerStatus = "Error"
+                        appendLog("launchApk returned false for ${target.packageName}")
+                    }
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    convertingStatus = null
+                    containerStatus = "Error"
+                    appendLog("Launch failed: ${err.message}")
+                }
+            }
+        }
     }
 
     val safLauncher = rememberLauncherForActivityResult(
@@ -188,6 +336,51 @@ private fun LauncherScreen() {
                 }
             }
         }
+    }
+
+    if (showShizukuDialog) {
+        AlertDialog(
+            onDismissRequest = { showShizukuDialog = false },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Shizuku Recommended") },
+            text = {
+                Text(
+                    "Shizuku is not running. Without Shizuku, the userspace container cannot move " +
+                        "existing game data and may require ~30 GB of duplicate downloads.",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showShizukuDialog = false
+                        val shizukuIntent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                        if (shizukuIntent != null) {
+                            context.startActivity(shizukuIntent)
+                        } else {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")),
+                            )
+                        }
+                    },
+                ) {
+                    Text("Open Shizuku", color = CobaltPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showShizukuDialog = false
+                        appendLog("Launching ${selectedGame.packageName} isolated (without Data Bridge)")
+                        launchUnrootedContainer(selectedGame, useDataBridge = false)
+                    },
+                ) {
+                    Text("Continue Isolated", color = AmberWarn)
+                }
+            },
+        )
     }
 
     Scaffold(
@@ -231,39 +424,43 @@ private fun LauncherScreen() {
                                 return@runCatching
                             }
 
-                            BlackBoxCore.getBPackageManager().forceReinitialize()
-                            val bb = BlackBoxCore.get()
-                            val isRegisteredInBcore = bb.isInstalled(target.packageName, 0) &&
-                                bb.getInstalledApplications(0, 0).any { it.packageName == target.packageName }
-                            if (!isRegisteredInBcore) {
+                            val currentEnv = RuntimeEnvironment.detect()
+                            withContext(Dispatchers.Main) { envStatus = currentEnv }
+
+                            if (currentEnv.isRooted && currentEnv.zygiskActive) {
                                 withContext(Dispatchers.Main) {
-                                    convertingStatus = "Cloning ${target.shortName} into userspace container..."
-                                    containerStatus = "Cloning"
+                                    convertingStatus = "Staging ${target.shortName} for Zygisk..."
                                 }
-                                val installRes = bb.installPackageAsUser(target.packageName, 0)
+                                RuntimeEnvironment.stageForZygisk(
+                                    context = context,
+                                    packageName = target.packageName,
+                                    manifestFile = manifest,
+                                    enabledMods = enabledMods,
+                                ).getOrThrow()
+
+                                val hostLaunch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+                                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                    ?: error("No launch intent for ${target.packageName}")
+
                                 withContext(Dispatchers.Main) {
-                                    appendLog("installPackageAsUser(${target.packageName}): success=${installRes.success}, msg=${installRes.msg}")
+                                    convertingStatus = null
+                                    containerStatus = "Hook Ready"
+                                    appendLog("Launched host ${target.packageName} via Zygisk (zero container)")
+                                    context.startActivity(hostLaunch)
                                 }
-                                if (!installRes.success) {
-                                    error("Container install failed: ${installRes.msg}")
-                                }
-                                withContext(Dispatchers.Main) {
-                                    appendLog("Registered ${target.packageName} in :Bcore user 0")
-                                }
+                                return@runCatching
                             }
 
-                            withContext(Dispatchers.Main) {
-                                convertingStatus = "Launching ${target.shortName} in userspace..."
-                            }
-                            val launched = bb.launchApk(target.packageName, 0)
-                            withContext(Dispatchers.Main) {
-                                convertingStatus = null
-                                if (launched) {
-                                    containerStatus = "Hook Ready"
-                                    appendLog("Launched ${target.packageName} via :Bcore (user 0)")
-                                } else {
-                                    containerStatus = "Error"
-                                    appendLog("launchApk returned false for ${target.packageName}")
+                            if (GameDataVault.hasShizukuPermission()) {
+                                launchUnrootedContainer(target, useDataBridge = true)
+                            } else if (GameDataVault.isShizukuAvailable()) {
+                                withContext(Dispatchers.Main) {
+                                    appendLog("Requesting Shizuku permission for zero-bloat Data Bridge...")
+                                    Shizuku.requestPermission(4040)
+                                }
+                            } else {
+                                withContext(Dispatchers.Main) {
+                                    showShizukuDialog = true
                                 }
                             }
                         }.onFailure { err ->
@@ -340,6 +537,40 @@ private fun LauncherScreen() {
                             else -> AmberWarn
                         },
                     )
+                }
+            }
+
+            if (envStatus.isRooted && !envStatus.zygiskActive) {
+                Surface(
+                    color = BgElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Root detected — install Zygisk module for zero-container launch",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Flash xxmi-droid-zygisk.zip in Magisk / KernelSU / APatch",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        TextButton(
+                            onClick = { exportZygiskLauncher.launch("xxmi-droid-zygisk.zip") },
+                        ) {
+                            Text("Export Zip", color = CobaltPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
 

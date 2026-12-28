@@ -320,6 +320,8 @@ object ModStorage {
         val manifest = JSONObject()
             .put("schema_version", 1)
             .put("package_name", packageName)
+            .put("enabled", enabledArr.length() > 0)
+            .put("launcher_uid", android.os.Process.myUid())
             .put("hash_map_path", "hash_map.json")
             .put("enabled_bundles", enabledArr)
 

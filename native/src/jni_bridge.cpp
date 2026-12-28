@@ -3,6 +3,7 @@
 #include "../include/xxmi_ipc.hpp"
 #include "../include/xxmivk_runtime.hpp"
 
+#include <android/log.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <sstream>
@@ -31,9 +32,34 @@ std::string json_escape(const std::string& s) {
 
 } // namespace
 
+extern "C" __attribute__((visibility("default"))) void xxmi_zygisk_init(const char* manifest_path_cstr)
+{
+    const std::string manifest_path = (manifest_path_cstr != nullptr) ? manifest_path_cstr : "";
+    set_vulkan_runtime(&g_runtime);
+    const bool hooks_ok = init_vulkan_preinit_hooks();
+
+    std::vector<std::string> warnings;
+    if (!manifest_path.empty()) {
+        g_runtime.load_manifest(manifest_path, warnings);
+    }
+    const bool ipc_ok = g_ipc_server.start(&g_runtime, manifest_path, hooks_ok);
+    const RuntimeStats st = g_runtime.get_stats();
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "XXMI_VK",
+        "xxmi_zygisk_init(manifest=%s): hooks_ok=%d ipc_ok=%d bundles=%u assets=%u rules=%u vars=%u",
+        manifest_path.c_str(),
+        hooks_ok ? 1 : 0,
+        ipc_ok ? 1 : 0,
+        st.loaded_bundles,
+        st.total_assets,
+        st.total_rules,
+        st.total_vars);
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeInitRuntime(
-    JNIEnv* env, jobject /*thiz*/, jstring manifest_path_jstr)
+    JNIEnv* env, jobject /*thiz*/, jstring manifest_path_jstr, jboolean start_ipc)
 {
     std::string manifest_path;
     if (manifest_path_jstr != nullptr) {
@@ -52,7 +78,9 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeInitRuntime(
         g_runtime.load_manifest(manifest_path, warnings);
     }
 
-    const bool ipc_ok = g_ipc_server.start(&g_runtime, manifest_path, hooks_ok);
+    const bool ipc_ok = (start_ipc == JNI_TRUE)
+        ? g_ipc_server.start(&g_runtime, manifest_path, hooks_ok)
+        : g_ipc_server.is_running();
     const RuntimeStats st = g_runtime.get_stats();
 
     std::ostringstream oss;
