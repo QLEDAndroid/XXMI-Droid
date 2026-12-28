@@ -32,15 +32,32 @@ data class ImportedMod(
     val texturesDecoded: Int = 0,
     val warningCount: Int = 0,
     val previewFile: File? = null,
+    val staticEnabled: Boolean = false,
+    val selectedVariant: String = "default",
+    val targetBundleTags: List<String> = emptyList(),
 )
 
 object ModStorage {
+    private const val PREFS_NAME = "xxmi_prefs"
+    private const val KEY_LOW_RAM_ASTC = "low_ram_4gb_astc"
+
     val supportedGames = listOf(
         GameTarget("ZZMI", "Zenless Zone Zero", "com.HoYoverse.Nap"),
         GameTarget("GIMI", "Genshin Impact", "com.miHoYo.GenshinImpact"),
         GameTarget("SRMI", "Honkai: Star Rail", "com.HoYoverse.hkrpgoversea"),
         GameTarget("Test APK", "XXMI Vulkan Test", "com.xxmidroid.vktest"),
     )
+
+    fun isLowRamAstcEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOW_RAM_ASTC, false)
+
+    fun setLowRamAstcEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LOW_RAM_ASTC, enabled)
+            .apply()
+    }
 
     fun gameDir(context: Context, packageName: String): File =
         File(context.filesDir, "xxmi/games/$packageName").apply { mkdirs() }
@@ -61,6 +78,12 @@ object ModStorage {
             val preview = listOf("preview.png", "preview.jpg", "preview.jpeg", "preview.webp")
                 .map { File(modDir, it) }
                 .firstOrNull { it.exists() && it.isFile }
+            val tagsArr = meta?.optJSONArray("target_bundle_tags")
+            val tags = if (tagsArr != null) {
+                (0 until tagsArr.length()).mapNotNull { idx ->
+                    tagsArr.optString(idx, "").takeIf { it.isNotBlank() }
+                }
+            } else emptyList()
             ImportedMod(
                 modId = modDir.name,
                 displayName = meta?.optString("display_name", modDir.name) ?: modDir.name,
@@ -74,6 +97,9 @@ object ModStorage {
                 texturesDecoded = meta?.optInt("textures_decoded", 0) ?: 0,
                 warningCount = meta?.optInt("warnings_count", 0) ?: 0,
                 previewFile = preview,
+                staticEnabled = meta?.optBoolean("static_enabled", false) ?: false,
+                selectedVariant = meta?.optString("selected_variant", "default") ?: "default",
+                targetBundleTags = tags,
             )
         }.sortedBy { it.displayName.lowercase() }
     }
@@ -298,6 +324,28 @@ object ModStorage {
         metaFile.writeText(meta.toString(2))
     }
 
+    fun setStaticModMetadata(
+        context: Context,
+        packageName: String,
+        modId: String,
+        staticEnabled: Boolean? = null,
+        selectedVariant: String? = null,
+        targetBundleTags: List<String>? = null,
+    ) {
+        val metaFile = File(modsDir(context, packageName), "$modId/meta.json")
+        val meta = if (metaFile.exists()) {
+            runCatching { JSONObject(metaFile.readText()) }.getOrElse { JSONObject() }
+        } else JSONObject()
+        if (staticEnabled != null) meta.put("static_enabled", staticEnabled)
+        if (selectedVariant != null) meta.put("selected_variant", selectedVariant)
+        if (targetBundleTags != null) {
+            val arr = JSONArray()
+            targetBundleTags.forEach { arr.put(it) }
+            meta.put("target_bundle_tags", arr)
+        }
+        metaFile.writeText(meta.toString(2))
+    }
+
     fun writeActiveManifestAtomic(
         context: Context,
         packageName: String,
@@ -309,11 +357,16 @@ object ModStorage {
 
         val enabledArr = JSONArray()
         mods.filter { it.enabled }.forEachIndexed { idx, mod ->
+            val tagsArr = JSONArray()
+            mod.targetBundleTags.forEach { tagsArr.put(it) }
             enabledArr.put(
                 JSONObject()
                     .put("mod_id", mod.modId)
                     .put("path", "mods/${mod.modId}/bundle.xxmivk")
-                    .put("priority", idx),
+                    .put("priority", idx)
+                    .put("static_enabled", mod.staticEnabled)
+                    .put("selected_variant", mod.selectedVariant)
+                    .put("target_bundle_tags", tagsArr),
             )
         }
 
@@ -321,6 +374,7 @@ object ModStorage {
             .put("schema_version", 1)
             .put("package_name", packageName)
             .put("enabled", enabledArr.length() > 0)
+            .put("low_ram_astc", isLowRamAstcEnabled(context))
             .put("launcher_uid", android.os.Process.myUid())
             .put("hash_map_path", "hash_map.json")
             .put("enabled_bundles", enabledArr)

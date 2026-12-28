@@ -54,6 +54,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -124,9 +125,8 @@ private fun LauncherScreen() {
     var convertingStatus by remember { mutableStateOf<String?>(null) }
     var envStatus by remember { mutableStateOf(EnvStatus(isRooted = false, zygiskActive = false)) }
     var showShizukuDialog by remember { mutableStateOf(false) }
-    var shizukuAvailable by remember { mutableStateOf(ShizukuBlkClient.isShizukuAvailable()) }
-    var shizukuPerm by remember { mutableStateOf(ShizukuBlkClient.hasShizukuPermission()) }
-    var shizukuUid by remember { mutableStateOf(-1) }
+    val shizukuState by ShizukuBlkClient.state.collectAsState()
+    var lowRamAstc by remember { mutableStateOf(ModStorage.isLowRamAstcEnabled(context)) }
     var keysPresent by remember(selectedGame) {
         mutableStateOf(Mhy1KeyExtractor.loadKeys(context, selectedGame.packageName) != null)
     }
@@ -134,7 +134,7 @@ private fun LauncherScreen() {
         mutableStateOf<StockGuardStatus?>(null)
     }
     var lastDiagResult by remember { mutableStateOf<BlockDiagnosticResult?>(null) }
-    val logs = remember { mutableStateListOf("XXMI-Droid 0.5.0-dev ready (Shizuku Static .blk + Zygisk Dual-Mode)") }
+    val logs = remember { mutableStateListOf("XXMI-Droid ${BuildConfig.VERSION_NAME} ready (Shizuku Static .blk + Zygisk Dual-Mode)") }
 
     fun appendLog(msg: String) {
         logs.add(0, msg)
@@ -143,10 +143,10 @@ private fun LauncherScreen() {
 
     suspend fun refreshBlkEngineState(pkg: String) {
         withContext(Dispatchers.IO) {
-            val avail = ShizukuBlkClient.isShizukuAvailable()
-            val perm = ShizukuBlkClient.hasShizukuPermission()
-            val svc = if (perm) ShizukuBlkClient.getService(timeoutMs = 3000L) else null
-            val uid = svc?.let { runCatching { it.uid }.getOrDefault(-1) } ?: -1
+            ShizukuBlkClient.refreshState()
+            val svc = if (ShizukuBlkClient.hasShizukuPermission()) {
+                ShizukuBlkClient.getService(timeoutMs = 3000L)
+            } else null
             if (svc != null && pkg == "com.HoYoverse.Nap") {
                 StockBlkGuard.ensureCleanStockBackup(context, svc, pkg)
                     .onFailure { err ->
@@ -156,9 +156,6 @@ private fun LauncherScreen() {
             val guard = StockBlkGuard.inspectGuardState(context, svc, pkg)
             val hasKeys = Mhy1KeyExtractor.loadKeys(context, pkg) != null
             withContext(Dispatchers.Main) {
-                shizukuAvailable = avail
-                shizukuPerm = perm
-                shizukuUid = uid
                 guardStatus = guard
                 keysPresent = hasKeys
                 if (guard.state == StockState.HALF_WIPED) {
@@ -188,9 +185,16 @@ private fun LauncherScreen() {
         refreshBlkEngineState(selectedGame.packageName)
     }
 
+    LaunchedEffect(shizukuState, selectedGame) {
+        if (shizukuState is ShizukuServiceState.Connected) {
+            refreshBlkEngineState(selectedGame.packageName)
+        }
+    }
+
     DisposableEffect(selectedGame) {
         val permListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == 4040) {
+                ShizukuBlkClient.refreshState()
                 if (grantResult == PackageManager.PERMISSION_GRANTED) {
                     appendLog("Shizuku permission granted; binding BlkFileService (UID 2000)...")
                     scope.launch { refreshBlkEngineState(selectedGame.packageName) }
@@ -200,9 +204,9 @@ private fun LauncherScreen() {
             }
         }
         val binderListener = Shizuku.OnBinderReceivedListener {
+            ShizukuBlkClient.refreshState()
             scope.launch(Dispatchers.Main) {
                 appendLog("Shizuku binder connected")
-                shizukuAvailable = true
             }
             scope.launch { refreshBlkEngineState(selectedGame.packageName) }
         }
@@ -628,6 +632,83 @@ private fun LauncherScreen() {
                 }
             }
 
+            val activeGuard = guardStatus
+            if (activeGuard != null && (activeGuard.state == StockState.HALF_WIPED || activeGuard.state == StockState.GAME_UPDATED)) {
+                val isHalfWiped = activeGuard.state == StockState.HALF_WIPED
+                Surface(
+                    color = BgElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (isHalfWiped) Color(0xFFEF4444) else AmberWarn),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isHalfWiped) "Half-Wiped State Detected" else "Game Update Detected",
+                                color = if (isHalfWiped) Color(0xFFFCA5A5) else AmberWarn,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = activeGuard.message,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val svc = ShizukuBlkClient.getService(5000L)
+                                    if (svc == null) {
+                                        withContext(Dispatchers.Main) {
+                                            appendLog("Action failed: Shizuku UID 2000 not connected")
+                                        }
+                                        return@launch
+                                    }
+                                    if (isHalfWiped) {
+                                        val res = StockBlkGuard.restoreCleanStock(context, svc, selectedGame.packageName)
+                                        val updated = StockBlkGuard.inspectGuardState(context, svc, selectedGame.packageName)
+                                        withContext(Dispatchers.Main) {
+                                            guardStatus = updated
+                                            res.onSuccess { appendLog(it) }
+                                                .onFailure { appendLog("Restore failed: ${it.message}") }
+                                        }
+                                    } else {
+                                        val res = StockBlkGuard.ensureCleanStockBackup(
+                                            context,
+                                            svc,
+                                            selectedGame.packageName,
+                                            forceRecapture = true,
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            res.onSuccess { updated ->
+                                                guardStatus = updated
+                                                appendLog("Recaptured clean stock backup (${updated.stockSha256.take(12)}…)")
+                                            }.onFailure { err ->
+                                                appendLog("Recapture failed: ${err.message}")
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = if (isHalfWiped) "Restore Clean Stock" else "Recapture Stock Backup",
+                                color = if (isHalfWiped) Color(0xFFFCA5A5) else CobaltPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Mods | Health Tab Switcher
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -679,11 +760,11 @@ private fun LauncherScreen() {
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            val shizukuText = when {
-                                shizukuUid >= 0 -> "Connected (UID $shizukuUid)"
-                                shizukuPerm -> "Permission granted (binding...)"
-                                shizukuAvailable -> "Running (permission needed)"
-                                else -> "Not running"
+                            val shizukuText = when (val st = shizukuState) {
+                                is ShizukuServiceState.Connected -> "Connected (UID ${st.uid})"
+                                ShizukuServiceState.Binding -> "Binding blk_svc..."
+                                ShizukuServiceState.PermissionNeeded -> "Running (permission needed)"
+                                ShizukuServiceState.Offline -> "Not running"
                             }
                             Text(
                                 text = "Shizuku: $shizukuText • mhy1_keys.json: ${if (keysPresent) "Ready" else "Missing"}",
@@ -693,11 +774,43 @@ private fun LauncherScreen() {
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Low-RAM (4 GB) ASTC",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Prefer ASTC texture transcoding for 4 GB devices",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                Switch(
+                                    checked = lowRamAstc,
+                                    onCheckedChange = { checked ->
+                                        lowRamAstc = checked
+                                        ModStorage.setLowRamAstcEnabled(context, checked)
+                                        appendLog("Low-RAM (4 GB) ASTC: ${if (checked) "ON" else "OFF"}")
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = CobaltPrimary,
+                                        uncheckedTrackColor = BgElevated,
+                                    ),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Button(
                                     onClick = {
-                                        if (!shizukuPerm && shizukuAvailable) {
+                                        if (shizukuState == ShizukuServiceState.PermissionNeeded) {
                                             Shizuku.requestPermission(4040)
                                         } else {
                                             scope.launch { refreshBlkEngineState(selectedGame.packageName) }
@@ -708,7 +821,7 @@ private fun LauncherScreen() {
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text(
-                                        text = if (!shizukuPerm && shizukuAvailable) "Grant Shizuku" else "Refresh Shizuku",
+                                        text = if (shizukuState == ShizukuServiceState.PermissionNeeded) "Grant Shizuku" else "Refresh Shizuku",
                                         color = TextPrimary,
                                         fontSize = 12.sp,
                                     )

@@ -51,12 +51,13 @@ object StockBlkGuard {
         context: Context,
         svc: IBlkFileService,
         packageName: String,
+        forceRecapture: Boolean = false,
     ): Result<StockGuardStatus> = runCatching {
         val localBackup = backupFile(context, packageName)
         val livePath = remoteIndexPath(packageName)
         val customPath = remoteCustomBlkPath(packageName)
 
-        if (!localBackup.exists()) {
+        if (!localBackup.exists() || forceRecapture) {
             val customStat = JSONObject(svc.statFile(customPath))
             if (customStat.optBoolean("exists", false)) {
                 error("Cannot capture clean backup: $CUSTOM_BLK already exists in Blocks/. Restore stock game files first.")
@@ -88,13 +89,13 @@ object StockBlkGuard {
                     tmpBackup.copyTo(localBackup, overwrite = true)
                     tmpBackup.delete()
                 }
-                val persist = readSmallRemoteText(svc, "${remoteFilesDir(packageName)}/res_version_persist")
-                val remote = readSmallRemoteText(svc, "${remoteFilesDir(packageName)}/res_version_remote")
+                val persistSha = svc.sha256File("${remoteFilesDir(packageName)}/res_version_persist").orEmpty()
+                val remoteSha = svc.sha256File("${remoteFilesDir(packageName)}/res_version_remote").orEmpty()
                 val stateJson = JSONObject()
                     .put("stock_sha256", sha)
                     .put("stock_size", bytes.size)
-                    .put("res_version_persist", persist)
-                    .put("res_version_remote", remote)
+                    .put("res_version_persist_sha256", persistSha)
+                    .put("res_version_remote_sha256", remoteSha)
                     .put("captured_at_ms", System.currentTimeMillis())
                 stateFile(context, packageName).writeText(stateJson.toString(2))
             } finally {
@@ -117,8 +118,8 @@ object StockBlkGuard {
 
         val stockSha = savedState?.optString("stock_sha256", "").orEmpty()
             .ifBlank { ShizukuBlkClient.sha256File(localBackup).orEmpty() }
-        val savedPersist = savedState?.optString("res_version_persist", "").orEmpty()
-        val savedRemote = savedState?.optString("res_version_remote", "").orEmpty()
+        val savedPersistSha = savedState?.optString("res_version_persist_sha256", "").orEmpty()
+        val savedRemoteSha = savedState?.optString("res_version_remote_sha256", "").orEmpty()
 
         if (svc == null) {
             return StockGuardStatus(
@@ -127,8 +128,8 @@ object StockBlkGuard {
                 stockSha256 = stockSha,
                 liveSha256 = "",
                 customBlkExists = false,
-                resVersionPersist = savedPersist,
-                resVersionRemote = savedRemote,
+                resVersionPersist = savedPersistSha,
+                resVersionRemote = savedRemoteSha,
                 message = if (localBackup.exists()) "Backup ready (Shizuku offline)" else "No stock backup yet (connect Shizuku)",
             )
         }
@@ -139,8 +140,8 @@ object StockBlkGuard {
         val customExists = runCatching {
             JSONObject(svc.statFile(customPath)).optBoolean("exists", false)
         }.getOrDefault(false)
-        val livePersist = readSmallRemoteText(svc, "${remoteFilesDir(packageName)}/res_version_persist")
-        val liveRemote = readSmallRemoteText(svc, "${remoteFilesDir(packageName)}/res_version_remote")
+        val livePersistSha = svc.sha256File("${remoteFilesDir(packageName)}/res_version_persist").orEmpty()
+        val liveRemoteSha = svc.sha256File("${remoteFilesDir(packageName)}/res_version_remote").orEmpty()
 
         if (!localBackup.exists() || stockSha.isBlank()) {
             return StockGuardStatus(
@@ -149,14 +150,15 @@ object StockBlkGuard {
                 stockSha256 = "",
                 liveSha256 = liveSha,
                 customBlkExists = customExists,
-                resVersionPersist = livePersist,
-                resVersionRemote = liveRemote,
+                resVersionPersist = livePersistSha,
+                resVersionRemote = liveRemoteSha,
                 message = if (liveSha.isBlank()) "Blocks/$INDEX_BLK not found" else "No stock backup captured yet",
             )
         }
 
-        val versionChanged = (savedPersist.isNotBlank() && livePersist.isNotBlank() && savedPersist != livePersist) ||
-            (savedRemote.isNotBlank() && liveRemote.isNotBlank() && savedRemote != liveRemote)
+        val persistChanged = savedPersistSha.isNotBlank() && livePersistSha.isNotBlank() && savedPersistSha != livePersistSha
+        val remoteChanged = savedRemoteSha.isNotBlank() && liveRemoteSha.isNotBlank() && savedRemoteSha != liveRemoteSha
+        val versionChanged = persistChanged || remoteChanged
 
         val state = when {
             versionChanged -> StockState.GAME_UPDATED
@@ -169,7 +171,7 @@ object StockBlkGuard {
             StockState.CLEAN_STOCK -> "Clean stock verified (${stockSha.take(12)}…)"
             StockState.MODDED_ACTIVE -> "Modded index active + $CUSTOM_BLK present"
             StockState.HALF_WIPED -> "HALF-WIPED: $INDEX_BLK is modded while $CUSTOM_BLK was deleted by hotfix!"
-            StockState.GAME_UPDATED -> "ZZZ version changed ($savedPersist -> $livePersist); recapture stock backup"
+            StockState.GAME_UPDATED -> "ZZZ version changed (persist=${livePersistSha.take(8)}…); recapture stock backup"
             StockState.NO_BACKUP -> "No stock backup"
         }
 
@@ -179,8 +181,8 @@ object StockBlkGuard {
             stockSha256 = stockSha,
             liveSha256 = liveSha,
             customBlkExists = customExists,
-            resVersionPersist = livePersist.ifBlank { savedPersist },
-            resVersionRemote = liveRemote.ifBlank { savedRemote },
+            resVersionPersist = livePersistSha.ifBlank { savedPersistSha },
+            resVersionRemote = liveRemoteSha.ifBlank { savedRemoteSha },
             message = msg,
         )
     }
@@ -210,11 +212,6 @@ object StockBlkGuard {
         } finally {
             runCatching { stagedFile.delete() }
         }
-    }
-
-    private fun readSmallRemoteText(svc: IBlkFileService, path: String): String {
-        val bytes = svc.readBlockSlice(path, 0L, 4096) ?: return ""
-        return bytes.toString(Charsets.UTF_8).trim()
     }
 
     private fun containsSubarray(haystack: ByteArray, needle: ByteArray): Boolean {
