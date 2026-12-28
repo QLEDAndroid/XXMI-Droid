@@ -214,8 +214,7 @@ object GameDataVault {
         val state = journal.optString("state", STATE_IDLE)
         if (state == STATE_IDLE) return null
         val pkg = journal.optString("pkg", "")
-        val running = runCatching { BlackBoxCore.isRunningApplication(pkg, 0) }.getOrDefault(false)
-        if (running) return null
+        if (pkg.isBlank()) return null
 
         return revertToHost(context).fold(
             onSuccess = { msg -> "Vault recovery: $msg" },
