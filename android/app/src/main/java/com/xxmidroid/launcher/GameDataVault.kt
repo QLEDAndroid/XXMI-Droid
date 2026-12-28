@@ -11,7 +11,6 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
-import java.util.concurrent.TimeUnit
 
 sealed class SwapOutcome {
     data class Swapped(val fileCount: Long, val totalKb: Long) : SwapOutcome()
@@ -320,7 +319,7 @@ object GameDataVault {
                 null,
             ) as ShizukuRemoteProcess
 
-            val outputBuilder = StringBuilder()
+            val outputBuilder = StringBuffer()
             val readerThread = Thread {
                 runCatching {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
@@ -337,14 +336,47 @@ object GameDataVault {
                 start()
             }
 
-            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroy()
+            val errDrainThread = Thread {
+                runCatching {
+                    BufferedReader(InputStreamReader(proc.errorStream)).use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            outputBuilder.append(line).append('\n')
+                            line = reader.readLine()
+                        }
+                    }
+                }
+            }.apply {
+                name = "xxmi-shizuku-err-drain"
+                isDaemon = true
+                start()
+            }
+
+            var exitCode = -1
+            var waitError: Throwable? = null
+            val waitThread = Thread {
+                runCatching {
+                    exitCode = proc.waitFor()
+                }.onFailure { err ->
+                    waitError = err
+                }
+            }.apply {
+                name = "xxmi-shizuku-wait"
+                isDaemon = true
+                start()
+            }
+
+            waitThread.join(timeoutSec * 1000L)
+            if (waitThread.isAlive) {
+                runCatching { proc.destroy() }
                 readerThread.join(500)
+                errDrainThread.join(500)
                 return@runCatching -1 to "Shizuku command timed out after ${timeoutSec}s"
             }
             readerThread.join(1000)
-            proc.exitValue() to outputBuilder.toString()
+            errDrainThread.join(500)
+            waitError?.let { throw it }
+            exitCode to outputBuilder.toString()
         }.getOrElse { err ->
             -1 to (err.message ?: "Shizuku shell failed")
         }
