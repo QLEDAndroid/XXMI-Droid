@@ -13,6 +13,7 @@ class XxmiApplication : Application() {
 
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
+        if (Application.getProcessName().endsWith(":game")) return
         if (base == null) return
         hostFilesDir = base.filesDir
 
@@ -27,6 +28,7 @@ class XxmiApplication : Application() {
                 base,
                 object : ClientConfiguration() {
                     override fun getHostPackageName(): String = base.packageName
+                    override fun isEnableDaemonService(): Boolean = false
                 },
             )
         }.onFailure {
@@ -78,6 +80,7 @@ class XxmiApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (Application.getProcessName().endsWith(":game")) return
         runCatching { BlackBoxCore.get().doCreate() }
             .onFailure { Log.e(TAG, "BlackBoxCore.doCreate failed: ${it.message}", it) }
     }
