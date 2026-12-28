@@ -115,6 +115,22 @@ int main(int argc, char** argv) {
     assert(snap_body.find("\"$active\"") != std::string::npos);
     assert(snap_body.find("\"val\":2") != std::string::npos);
 
+    // Concurrent client #2 must receive HELLO_ACK while client #1 (sock) stays open
+    int sock2 = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(sock2 >= 0);
+    assert(::connect(sock2, reinterpret_cast<sockaddr*>(&addr), alen) == 0);
+    assert(::send(sock2, &hello_hdr, sizeof(hello_hdr), 0) == sizeof(hello_hdr));
+    assert(::send(sock2, hello_json, sizeof(hello_json) - 1, 0) == sizeof(hello_json) - 1);
+
+    XxmiIpcHeader ack2_hdr{};
+    assert(::recv(sock2, &ack2_hdr, sizeof(ack2_hdr), MSG_WAITALL) == sizeof(ack2_hdr));
+    assert(ack2_hdr.magic == XXMI_IPC_MAGIC);
+    assert(ack2_hdr.msg_type == static_cast<uint16_t>(IpcMsgType::HELLO_ACK));
+    std::string ack2_body(ack2_hdr.payload_len, '\0');
+    assert(::recv(sock2, ack2_body.data(), ack2_body.size(), MSG_WAITALL) == static_cast<ssize_t>(ack2_body.size()));
+    assert(ack2_body.find("\"hooks_ok\":true") != std::string::npos);
+
+    ::close(sock2);
     ::close(sock);
     server.stop();
 

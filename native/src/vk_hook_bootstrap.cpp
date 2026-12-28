@@ -31,6 +31,10 @@ static std::unordered_map<VkDevice, DeviceDispatch> g_device_dispatch;
 static std::atomic<bool> g_hooks_active{false};
 static std::atomic<uint64_t> g_gipa_hits{0};
 static std::atomic<uint64_t> g_gdpa_hits{0};
+static std::atomic<int> g_sh_init_errno{0};
+static std::atomic<int> g_sh_gipa_errno{0};
+static std::atomic<int> g_sh_gdpa_errno{0};
+static char g_sh_err_msg[256] = "ok";
 
 static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDispatch(
     VkCommandBuffer cmd, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -90,20 +94,64 @@ extern "C" bool init_vulkan_preinit_hooks() {
         return true;
     }
     void* vk_lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!vk_lib) return false;
+    if (!vk_lib) {
+        std::snprintf(g_sh_err_msg, sizeof(g_sh_err_msg), "dlopen(libvulkan.so) failed: %s", dlerror());
+        return false;
+    }
 
 #ifdef __ANDROID__
-    shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
-    void* stub_i = shadowhook_hook_sym_name(
-        "libvulkan.so", "vkGetInstanceProcAddr",
-        reinterpret_cast<void*>(&xxmi_vkGetInstanceProcAddr),
-        reinterpret_cast<void**>(&g_orig_gipa));
-    void* stub_d = shadowhook_hook_sym_name(
-        "libvulkan.so", "vkGetDeviceProcAddr",
-        reinterpret_cast<void*>(&xxmi_vkGetDeviceProcAddr),
-        reinterpret_cast<void**>(&g_orig_gdpa));
-    const bool ok = (stub_i != nullptr && stub_d != nullptr);
+    const int init_rc = shadowhook_init(SHADOWHOOK_MODE_SHARED, false);
+    const int init_err = (init_rc == 0) ? 0 : shadowhook_get_init_errno();
+    g_sh_init_errno.store(init_err, std::memory_order_relaxed);
+
+    void* gipa_addr = dlsym(vk_lib, "vkGetInstanceProcAddr");
+    void* gdpa_addr = dlsym(vk_lib, "vkGetDeviceProcAddr");
+
+    void* stub_i = nullptr;
+    if (gipa_addr != nullptr) {
+        stub_i = shadowhook_hook_func_addr(
+            gipa_addr,
+            reinterpret_cast<void*>(&xxmi_vkGetInstanceProcAddr),
+            reinterpret_cast<void**>(&g_orig_gipa));
+    }
+    if (stub_i == nullptr) {
+        stub_i = shadowhook_hook_sym_name(
+            "libvulkan.so", "vkGetInstanceProcAddr",
+            reinterpret_cast<void*>(&xxmi_vkGetInstanceProcAddr),
+            reinterpret_cast<void**>(&g_orig_gipa));
+    }
+    const int gipa_err = (stub_i != nullptr) ? 0 : shadowhook_get_errno();
+    g_sh_gipa_errno.store(gipa_err, std::memory_order_relaxed);
+
+    void* stub_d = nullptr;
+    if (gdpa_addr != nullptr) {
+        stub_d = shadowhook_hook_func_addr(
+            gdpa_addr,
+            reinterpret_cast<void*>(&xxmi_vkGetDeviceProcAddr),
+            reinterpret_cast<void**>(&g_orig_gdpa));
+    }
+    if (stub_d == nullptr) {
+        stub_d = shadowhook_hook_sym_name(
+            "libvulkan.so", "vkGetDeviceProcAddr",
+            reinterpret_cast<void*>(&xxmi_vkGetDeviceProcAddr),
+            reinterpret_cast<void**>(&g_orig_gdpa));
+    }
+    const int gdpa_err = (stub_d != nullptr) ? 0 : shadowhook_get_errno();
+    g_sh_gdpa_errno.store(gdpa_err, std::memory_order_relaxed);
+
+    const bool ok = (stub_i != nullptr);
     g_hooks_active.store(ok, std::memory_order_relaxed);
+
+    if (!ok || gdpa_err != 0 || init_err != 0) {
+        std::snprintf(
+            g_sh_err_msg, sizeof(g_sh_err_msg),
+            "init=%d(%s) gipa=%d(%s) gdpa=%d(%s)",
+            init_err, shadowhook_to_errmsg(init_err),
+            gipa_err, shadowhook_to_errmsg(gipa_err),
+            gdpa_err, shadowhook_to_errmsg(gdpa_err));
+    } else {
+        std::snprintf(g_sh_err_msg, sizeof(g_sh_err_msg), "ok");
+    }
     return ok;
 #else
     g_hooks_active.store(true, std::memory_order_relaxed);
@@ -121,4 +169,20 @@ extern "C" uint64_t get_gipa_hits() {
 
 extern "C" uint64_t get_gdpa_hits() {
     return g_gdpa_hits.load(std::memory_order_relaxed);
+}
+
+extern "C" int get_sh_init_errno() {
+    return g_sh_init_errno.load(std::memory_order_relaxed);
+}
+
+extern "C" int get_sh_gipa_errno() {
+    return g_sh_gipa_errno.load(std::memory_order_relaxed);
+}
+
+extern "C" int get_sh_gdpa_errno() {
+    return g_sh_gdpa_errno.load(std::memory_order_relaxed);
+}
+
+extern "C" const char* get_sh_err_msg() {
+    return g_sh_err_msg;
 }

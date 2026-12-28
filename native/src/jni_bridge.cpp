@@ -60,6 +60,10 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeInitRuntime(
         << ",\"total_assets\":" << st.total_assets
         << ",\"total_rules\":" << st.total_rules
         << ",\"total_vars\":" << st.total_vars
+        << ",\"sh_init_errno\":" << get_sh_init_errno()
+        << ",\"sh_gipa_errno\":" << get_sh_gipa_errno()
+        << ",\"sh_gdpa_errno\":" << get_sh_gdpa_errno()
+        << ",\"sh_err_msg\":\"" << json_escape(get_sh_err_msg()) << "\""
         << ",\"warnings\":[";
     for (size_t i = 0; i < warnings.size(); ++i) {
         if (i > 0) oss << ",";
@@ -196,6 +200,10 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeRunVulkanProbe(
         << ",\"gipa_hits\":" << get_gipa_hits()
         << ",\"gdpa_hits\":" << get_gdpa_hits()
         << ",\"hooks_ok\":" << (are_vulkan_hooks_active() ? "true" : "false")
+        << ",\"sh_init_errno\":" << get_sh_init_errno()
+        << ",\"sh_gipa_errno\":" << get_sh_gipa_errno()
+        << ",\"sh_gdpa_errno\":" << get_sh_gdpa_errno()
+        << ",\"sh_err_msg\":\"" << json_escape(get_sh_err_msg()) << "\""
         << "}";
     return env->NewStringUTF(oss.str().c_str());
 }

@@ -39,6 +39,7 @@ class XxmiIpcClient : Closeable {
             val s = LocalSocket(LocalSocket.SOCKET_STREAM)
             val name = "xxmi_droid_ipc_${Process.myUid()}"
             s.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT))
+            s.soTimeout = 1500
             socket = s
             true
         }.getOrDefault(false)

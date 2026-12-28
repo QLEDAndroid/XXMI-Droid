@@ -11,6 +11,7 @@ import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 object ReportExporter {
     fun buildReport(
@@ -89,13 +90,17 @@ object ReportExporter {
 
     private fun readOwnPidLogcat(pid: Int, maxLines: Int): String {
         return runCatching {
-            val proc = ProcessBuilder("logcat", "-d", "--pid=$pid")
+            val proc = ProcessBuilder("logcat", "-d", "-t", maxLines.toString(), "--pid=$pid")
                 .redirectErrorStream(true)
                 .start()
+            val finished = proc.waitFor(2, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return@runCatching "(logcat timed out after 2s for pid=$pid)"
+            }
             val lines = BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                 reader.readLines()
             }
-            proc.waitFor()
             if (lines.isEmpty()) {
                 "(no logcat lines for pid=$pid)"
             } else {

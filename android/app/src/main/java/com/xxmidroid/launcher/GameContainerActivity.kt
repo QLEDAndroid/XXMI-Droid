@@ -82,6 +82,7 @@ private fun ContainerHostScreen(
     var gipaHits by remember { mutableStateOf(0L) }
     var gdpaHits by remember { mutableStateOf(0L) }
     var hooksOk by remember { mutableStateOf(false) }
+    var shErrMsg by remember { mutableStateOf("") }
     var loadedBundles by remember { mutableStateOf(0) }
     var totalRules by remember { mutableStateOf(0) }
     var totalVars by remember { mutableStateOf(0) }
@@ -98,6 +99,7 @@ private fun ContainerHostScreen(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         if (uri != null) {
+            exportStatus = "Saving xxmi_report.txt..."
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     val bytes = ReportExporter.writeReportToUri(
@@ -125,6 +127,7 @@ private fun ContainerHostScreen(
                 rawInitJson = initRaw
                 val initJson = JSONObject(initRaw)
                 hooksOk = initJson.optBoolean("hooks_ok", false)
+                shErrMsg = initJson.optString("sh_err_msg", "")
                 ipcRunning = initJson.optBoolean("ipc_running", false)
                 loadedBundles = initJson.optInt("loaded_bundles", 0)
                 totalRules = initJson.optInt("total_rules", 0)
@@ -137,6 +140,8 @@ private fun ContainerHostScreen(
                 gipaHits = probeJson.optLong("gipa_hits", 0L)
                 gdpaHits = probeJson.optLong("gdpa_hits", 0L)
                 hooksOk = probeJson.optBoolean("hooks_ok", hooksOk)
+                val probeErr = probeJson.optString("sh_err_msg", "")
+                if (probeErr.isNotBlank()) shErrMsg = probeErr
 
                 val ack = ipcClient.hello()
                 if (ack != null) {
@@ -215,6 +220,14 @@ private fun ContainerHostScreen(
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                 )
+                if (!hooksOk && shErrMsg.isNotBlank()) {
+                    Text(
+                        text = "shadowhook: $shErrMsg",
+                        color = Color(0xFFEF4444),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
             }
         }
 

@@ -1,7 +1,9 @@
 #include "../include/xxmi_ipc.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 #include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
@@ -11,10 +13,32 @@
 
 namespace {
 
-bool read_exact(int fd, void* dst, size_t len) {
+std::mutex g_clients_mu;
+std::vector<int> g_active_clients;
+
+void register_client(int fd) {
+    std::lock_guard<std::mutex> lock(g_clients_mu);
+    g_active_clients.push_back(fd);
+}
+
+void unregister_client(int fd) {
+    std::lock_guard<std::mutex> lock(g_clients_mu);
+    g_active_clients.erase(
+        std::remove(g_active_clients.begin(), g_active_clients.end(), fd),
+        g_active_clients.end());
+}
+
+bool read_exact(int fd, void* dst, size_t len, const std::atomic<bool>& running) {
     auto* p = static_cast<uint8_t*>(dst);
     size_t got = 0;
-    while (got < len) {
+    while (got < len && running.load(std::memory_order_relaxed)) {
+        pollfd pfd{fd, POLLIN, 0};
+        const int pr = ::poll(&pfd, 1, 250);
+        if (pr == 0) continue;
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
         const ssize_t n = ::recv(fd, p + got, len - got, 0);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
@@ -22,7 +46,7 @@ bool read_exact(int fd, void* dst, size_t len) {
         }
         got += static_cast<size_t>(n);
     }
-    return true;
+    return got == len;
 }
 
 bool write_packet(int fd, IpcMsgType type, const void* payload, uint32_t len) {
@@ -82,7 +106,7 @@ bool IpcServer::start(XxmiRuntime* runtime, const std::string& manifest_path, bo
         ::close(fd);
         return false;
     }
-    if (::listen(fd, 4) != 0) {
+    if (::listen(fd, 8) != 0) {
         ::close(fd);
         return false;
     }
@@ -99,6 +123,12 @@ void IpcServer::stop() {
         ::shutdown(listen_fd_, SHUT_RDWR);
         ::close(listen_fd_);
         listen_fd_ = -1;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_clients_mu);
+        for (int cfd : g_active_clients) {
+            ::shutdown(cfd, SHUT_RDWR);
+        }
     }
     if (worker_.joinable()) {
         worker_.join();
@@ -121,15 +151,19 @@ void IpcServer::server_loop() {
             ::close(client_fd);
             continue;
         }
-        handle_client(client_fd);
-        ::close(client_fd);
+        register_client(client_fd);
+        std::thread([this, client_fd]() {
+            handle_client(client_fd);
+            unregister_client(client_fd);
+            ::close(client_fd);
+        }).detach();
     }
 }
 
 void IpcServer::handle_client(int client_fd) {
     while (running_.load(std::memory_order_relaxed)) {
         XxmiIpcHeader hdr{};
-        if (!read_exact(client_fd, &hdr, sizeof(hdr))) break;
+        if (!read_exact(client_fd, &hdr, sizeof(hdr), running_)) break;
         if (hdr.magic != XXMI_IPC_MAGIC || hdr.version != XXMI_IPC_VERSION ||
             hdr.payload_len > XXMI_IPC_MAX_PAYLOAD) {
             write_json(client_fd, IpcMsgType::ERROR,
@@ -138,7 +172,7 @@ void IpcServer::handle_client(int client_fd) {
         }
 
         std::vector<uint8_t> payload(hdr.payload_len);
-        if (hdr.payload_len > 0 && !read_exact(client_fd, payload.data(), hdr.payload_len)) {
+        if (hdr.payload_len > 0 && !read_exact(client_fd, payload.data(), hdr.payload_len, running_)) {
             break;
         }
 
