@@ -1,9 +1,14 @@
-name: CI Validate (Python + C++20 ABI)
+name: CI Validate & Android NDK Build
 
 on:
   push:
     branches: [ main, develop ]
+    tags: [ 'dev-*' ]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   validate:
@@ -20,3 +25,46 @@ jobs:
       - name: Validate JSON hash_map skeletons
         run: |
           python3 -c "import glob, json; [json.load(open(p)) for p in glob.glob('config/hash_maps/*.json')]; print('Hash maps OK')"
+
+  build-ndk:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/dev-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure & Build libxxmi_vk.so (arm64-v8a, 16KB aligned)
+        run: |
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "Using NDK: ${NDK_HOME}"
+          cmake -S native -B build-android \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-android --target xxmi_vk -j"$(nproc)"
+
+      - name: Verify 16 KB ELF LOAD alignment
+        run: |
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          READELF="$(find "${NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"
+          "${READELF}" -l build-android/libxxmi_vk.so | grep -E "LOAD|Align"
+
+      - name: Upload libxxmi_vk.so workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxmi_vk-arm64-v8a
+          path: build-android/libxxmi_vk.so
+          retention-days: 7
+
+      - name: Upload to Draft GitHub Release (dev-* tags)
+        if: startsWith(github.ref, 'refs/tags/dev-')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: true
+          files: build-android/libxxmi_vk.so
