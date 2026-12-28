@@ -28,11 +28,23 @@ struct LoadedBundle {
     uint32_t var_count = 0;
 };
 
+struct DrawEvalResult {
+    bool matched = false;
+    bool skip_draw = false;
+    uint32_t override_ib_asset = 0;
+    uint32_t override_vb_asset[4] = {0, 0, 0, 0};
+    uint32_t override_tex_asset[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+};
+
 struct RuntimeStats {
     uint32_t loaded_bundles = 0;
     uint32_t total_assets = 0;
     uint32_t total_rules = 0;
     uint32_t total_vars = 0;
+    uint64_t draws_seen = 0;
+    uint64_t draws_matched = 0;
+    uint64_t draws_skipped = 0;
+    uint64_t dispatches_seen = 0;
 };
 
 class XxmiRuntime {
@@ -56,6 +68,10 @@ public:
     bool set_var(uint16_t bundle_idx, uint16_t var_id, float value);
     bool get_var(uint16_t bundle_idx, uint16_t var_id, float& out_value) const;
 
+    // Evaluates 8-byte bytecode rules for a Vulkan draw call against live atomic $vars.
+    DrawEvalResult evaluate_draw(uint64_t target_hash, uint32_t index_count, uint32_t first_index);
+    void record_dispatch() { dispatches_seen_.fetch_add(1, std::memory_order_relaxed); }
+
     RuntimeStats get_stats() const;
     std::string get_vars_json() const;
 
@@ -70,4 +86,8 @@ private:
 
     mutable std::mutex mu_;
     std::vector<std::unique_ptr<LoadedBundle>> bundles_;
+    std::atomic<uint64_t> draws_seen_{0};
+    std::atomic<uint64_t> draws_matched_{0};
+    std::atomic<uint64_t> draws_skipped_{0};
+    std::atomic<uint64_t> dispatches_seen_{0};
 };

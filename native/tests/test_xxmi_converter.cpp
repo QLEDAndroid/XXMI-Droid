@@ -147,6 +147,18 @@ int main(int argc, char** argv) {
     float v = -1.0f;
     assert(rt.get_var(0, 1, v));
     assert(std::fabs(v - 0.0f) < 1e-5f);
+
+    const DrawEvalResult eval_off = rt.evaluate_draw(0x130fe8a9ULL, 6, 0);
+    assert(eval_off.matched);
+    assert(eval_off.override_ib_asset == 0);
+    assert(eval_off.override_tex_asset[3] == 0);
+
+    assert(rt.set_var(0, 1, 1.0f));
+    const DrawEvalResult eval_on = rt.evaluate_draw(0x130fe8a9ULL, 6, 0);
+    assert(eval_on.matched);
+    assert(eval_on.override_ib_asset != 0);
+    assert(eval_on.override_tex_asset[3] != 0);
+
     assert(rt.set_var(0, 1, 2.0f));
     assert(rt.get_var(0, 1, v));
     assert(std::fabs(v - 2.0f) < 1e-5f);

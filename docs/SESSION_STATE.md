@@ -2,12 +2,12 @@
 
 - **Architecture**: XXMI-Droid Hybrid Option 1 (Zero Root, Zero Modified APKs, Zero Android VMs).
 - **Verified Working**:
-  - Phase 1 hardware verification on Xiaomi Pad 6 (`pipa`, Android 14, Adreno 650) PASSED (`shadowhook init return=0`, `hooks_ok=true`, `ASTC_LDR=true`, `ASTC_HDR=true`, `@xxmi_droid_ipc` PASS).
-  - Phase 2A (`dev-0.2.0`):
-    - `SHADOWHOOK_STACK_SCOPE()` added to `xxmi_vkGetInstanceProcAddr` and `xxmi_vkGetDeviceProcAddr` for `SHADOWHOOK_MODE_SHARED` proxy re-entrancy.
-    - Native C++20 on-device PC mod converter (`xxmi_converter.hpp`/`.cpp`) with vendored MIT `bcdec.h` (BC1-BC7 -> RGBA8, BC6H -> RGBA16F) and JNI `XxmiNativeBridge.nativeConvertModDir(...)`.
-    - Android PC-free `.zip` + `.xxmivk` SAF importer (`ModStorage.kt` + `MainActivity.kt`) with Zip Slip canonical-path guard, `Dispatchers.IO` converting progress banner, preview thumbnail detection, and real mod metadata cards.
-    - Host C++20 converter + `XxmiRuntime` roundtrip test (`native/tests/test_xxmi_converter.cpp`) passing via `python3 -m unittest discover -s tests -v`.
-- **Next Milestone (Phase 2B)**:
-  1. Re-test `dev-0.2.0` (`versionCode=3`, `0.2.0-dev`) on Xiaomi Pad 6: verify `gipa_hits >= 10`, `gdpa_hits >= 2`, and import a real PC ZZMI `.zip` mod directly on-device.
-  2. Wire Vulkan draw/dispatch bytecode VM (`vkCmdDrawIndexed` / `vkCmdDispatch`) and `NewBlackbox`-based `:game` container host.
+  - Phase 1 + 2A hardware verification on Xiaomi Pad 6 (`pipa`, Android 14, Adreno 650) PASSED (`gipa_hits=10`, `gdpa_hits=2`, `hooks_ok=true`, real PC mod `N25 Miku - Robin` converted on-device: 43 assets, 27 rules, 2 `$vars`).
+  - Phase 2B (`dev-0.2.1`):
+    - Fixed `\/` JSON unescaping in `xxmivk_runtime.cpp` (`active_manifest.json` paths like `mods\/...\/bundle.xxmivk` mmap cleanly).
+    - Implemented `XxmiRuntime::evaluate_draw(...)` 8-byte bytecode VM (`CMP_VAR_EQ`, `CMP_DRAW_TYPE`, `JMP_IF_FALSE`, `JMP`, `SET_VAR`, `BIND_VB`, `BIND_IB`, `BIND_RAW_TEX`, `STAGE_SEM_TEX`, `APPLY_SEM_TEX`, `SKIP_DRAW`) + atomic `draws_seen`/`draws_matched`/`draws_skipped`/`dispatches_seen` counters.
+    - Intercepted and forwarded all 9 Vulkan device dispatch hooks (`vkCreateBuffer`, `vkDestroyBuffer`, `vkCreateImage`, `vkDestroyImage`, `vkCmdBindVertexBuffers`, `vkCmdBindIndexBuffer`, `vkCmdBindDescriptorSets`, `vkCmdDrawIndexed`, `vkCmdDispatch`) in `vk_hook_bootstrap.cpp` and queried them in `nativeRunVulkanProbe()`.
+    - Verified via `python3 -m unittest discover -s tests -v`.
+- **Next Milestone (Phase 3)**:
+  1. Re-test `dev-0.2.1` (`versionCode=4`, `0.2.1-dev`) on Xiaomi Pad 6: verify `N25 Miku - Robin` mmaps (`bundles=1, rules=27, vars=2`), Look & Options populates live `$var` sliders, and all 9 device hooks register via `gdpa`.
+  2. Integrate `NewBlackbox`-based `:game` container host and live Vulkan buffer/image replacement in `vkCmdDrawIndexed`.

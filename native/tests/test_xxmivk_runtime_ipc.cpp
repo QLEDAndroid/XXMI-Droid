@@ -27,6 +27,13 @@ int main(int argc, char** argv) {
     const std::string dir = (slash == std::string::npos) ? "." : bundle_path.substr(0, slash);
     const std::string manifest_path = dir + "/active_manifest.json";
 
+    std::string escaped_bundle_path;
+    escaped_bundle_path.reserve(bundle_path.size() + 8);
+    for (char c : bundle_path) {
+        if (c == '/') escaped_bundle_path += "\\/";
+        else escaped_bundle_path.push_back(c);
+    }
+
     {
         std::ofstream ofs(manifest_path);
         assert(ofs.is_open());
@@ -34,7 +41,7 @@ int main(int argc, char** argv) {
             << "  \"schema_version\": 1,\n"
             << "  \"package_name\": \"com.xxmidroid.vktest\",\n"
             << "  \"enabled_bundles\": [\n"
-            << "    {\"mod_id\": \"test_mod\", \"path\": \"" << bundle_path << "\", \"priority\": 0}\n"
+            << "    {\"mod_id\": \"test_mod\", \"path\": \"" << escaped_bundle_path << "\", \"priority\": 0}\n"
             << "  ]\n"
             << "}\n";
     }
@@ -55,6 +62,22 @@ int main(int argc, char** argv) {
     assert(runtime.set_var(0, 0, 1.0f));
     assert(runtime.get_var(0, 0, val));
     assert(std::fabs(val - 1.0f) < 1e-5f);
+
+    // Verify evaluate_draw() bytecode VM execution
+    const DrawEvalResult eval_skip = runtime.evaluate_draw(0x0d02423aULL, 6, 0);
+    assert(eval_skip.matched);
+    assert(eval_skip.skip_draw);
+
+    const DrawEvalResult eval_draw = runtime.evaluate_draw(0x130fe8a9ULL, 6, 0);
+    assert(eval_draw.matched);
+    assert(!eval_draw.skip_draw);
+    assert(eval_draw.override_ib_asset == 3);
+    assert(eval_draw.override_tex_asset[3] == 4);
+
+    const RuntimeStats st_after = runtime.get_stats();
+    assert(st_after.draws_seen == 2);
+    assert(st_after.draws_matched == 2);
+    assert(st_after.draws_skipped == 1);
 
     // Test abstract Unix socket IPC server roundtrip
     IpcServer server;

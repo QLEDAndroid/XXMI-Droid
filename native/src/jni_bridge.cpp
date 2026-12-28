@@ -44,6 +44,7 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeInitRuntime(
         }
     }
 
+    set_vulkan_runtime(&g_runtime);
     const bool hooks_ok = init_vulkan_preinit_hooks();
 
     std::vector<std::string> warnings;
@@ -212,6 +213,13 @@ Java_com_xxmidroid_launcher_XxmiNativeBridge_nativeRunVulkanProbe(
 
                                     VkDevice dev = VK_NULL_HANDLE;
                                     if (create_dev(pd, &dci, nullptr, &dev) == VK_SUCCESS && dev != VK_NULL_HANDLE) {
+                                        (void)gdpa(dev, "vkCreateBuffer");
+                                        (void)gdpa(dev, "vkDestroyBuffer");
+                                        (void)gdpa(dev, "vkCreateImage");
+                                        (void)gdpa(dev, "vkDestroyImage");
+                                        (void)gdpa(dev, "vkCmdBindVertexBuffers");
+                                        (void)gdpa(dev, "vkCmdBindIndexBuffer");
+                                        (void)gdpa(dev, "vkCmdBindDescriptorSets");
                                         (void)gdpa(dev, "vkCmdDrawIndexed");
                                         (void)gdpa(dev, "vkCmdDispatch");
                                         destroy_dev(dev, nullptr);

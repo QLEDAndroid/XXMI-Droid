@@ -210,7 +210,11 @@ void IpcServer::handle_client(int client_fd) {
             write_json(client_fd, IpcMsgType::RELOAD_RESULT, oss.str());
         } else if (msg == IpcMsgType::STATS_TICK) {
             const RuntimeStats st = runtime_->get_stats();
-            StatsTickPayload tick{6000, 0, 0, 0, 0, st.loaded_bundles};
+            StatsTickPayload tick{
+                6000, 0,
+                static_cast<uint32_t>(st.draws_matched),
+                0, 0, st.loaded_bundles
+            };
             write_packet(client_fd, IpcMsgType::STATS_TICK, &tick, sizeof(tick));
         }
     }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -110,6 +111,28 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
+std::string json_unescape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size()) {
+            const char nxt = s[++i];
+            switch (nxt) {
+                case '/': out.push_back('/'); break;
+                case '\\': out.push_back('\\'); break;
+                case '"': out.push_back('"'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                default: out.push_back(nxt); break;
+            }
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
 // Minimal, zero-dependency parser for active_manifest.json:
 // Extracts {"mod_id": "...", "path": "..."} objects inside "enabled_bundles": [...]
 struct ManifestEntry {
@@ -125,12 +148,17 @@ bool extract_json_string_field(const std::string& obj, const char* key, std::str
     if (pos == std::string::npos) return false;
     pos = obj.find('"', pos + 1);
     if (pos == std::string::npos) return false;
-    size_t end = obj.find('"', pos + 1);
-    while (end != std::string::npos && obj[end - 1] == '\\') {
-        end = obj.find('"', end + 1);
+    size_t end = pos + 1;
+    while (end < obj.size()) {
+        if (obj[end] == '\\' && end + 1 < obj.size()) {
+            end += 2;
+            continue;
+        }
+        if (obj[end] == '"') break;
+        ++end;
     }
-    if (end == std::string::npos) return false;
-    out = obj.substr(pos + 1, end - (pos + 1));
+    if (end >= obj.size() || obj[end] != '"') return false;
+    out = json_unescape(obj.substr(pos + 1, end - (pos + 1)));
     return true;
 }
 
@@ -151,7 +179,8 @@ std::vector<ManifestEntry> parse_manifest_bundles(const std::string& json_text) 
         if (obj_end == std::string::npos || obj_end > arr_end) break;
         std::string obj = json_text.substr(obj_start, obj_end - obj_start + 1);
         ManifestEntry entry;
-        if (extract_json_string_field(obj, "path", entry.path)) {
+        if (extract_json_string_field(obj, "path", entry.path) ||
+            extract_json_string_field(obj, "bundle_path", entry.path)) {
             extract_json_string_field(obj, "mod_id", entry.mod_id);
             result.push_back(std::move(entry));
         }
@@ -396,6 +425,147 @@ bool XxmiRuntime::get_var(uint16_t bundle_idx, uint16_t var_id, float& out_value
     return false;
 }
 
+DrawEvalResult XxmiRuntime::evaluate_draw(
+    uint64_t target_hash,
+    uint32_t index_count,
+    uint32_t first_index)
+{
+    draws_seen_.fetch_add(1, std::memory_order_relaxed);
+    DrawEvalResult res{};
+
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& b : bundles_) {
+        if (!b || !b->header) continue;
+        const uint32_t rc = b->header->rule_count;
+        for (uint32_t r = 0; r < rc; ++r) {
+            const RuleEntry& rule = b->rules[r];
+            if (rule.match_hash != target_hash) continue;
+            if (rule.match_first_index >= 0 &&
+                rule.match_first_index != static_cast<int32_t>(first_index)) {
+                continue;
+            }
+            if (rule.match_index_count >= 0 &&
+                rule.match_index_count != static_cast<int32_t>(index_count)) {
+                continue;
+            }
+
+            res.matched = true;
+            bool cond_flag = true;
+            uint32_t sem_tex[4] = {0, 0, 0, 0};
+
+            const uint32_t pc_begin = rule.bytecode_start;
+            const uint32_t pc_end = rule.bytecode_start + rule.bytecode_len;
+            uint32_t pc = pc_begin;
+            uint32_t steps = 0;
+
+            while (pc < pc_end && steps < 4096u) {
+                ++steps;
+                const Instruction& inst = b->insts[pc];
+                switch (inst.op) {
+                    case OpCode::CMP_VAR_EQ: {
+                        float cur = 0.0f;
+                        for (uint32_t vi = 0; vi < b->var_count; ++vi) {
+                            if (b->vars[vi].var_id == inst.arg0) {
+                                cur = b->var_values[vi].load(std::memory_order_relaxed);
+                                break;
+                            }
+                        }
+                        float rhs = 0.0f;
+                        std::memcpy(&rhs, &inst.arg1, sizeof(rhs));
+                        cond_flag = (std::fabs(cur - rhs) < 1e-4f);
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::CMP_DRAW_TYPE: {
+                        cond_flag = ((inst.arg0 & (2u | 4u)) != 0u);
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::JMP_IF_FALSE: {
+                        if (!cond_flag && inst.arg1 > 0u) {
+                            pc += inst.arg1;
+                        } else {
+                            ++pc;
+                        }
+                        break;
+                    }
+                    case OpCode::JMP: {
+                        if (inst.arg1 > 0u) {
+                            pc += inst.arg1;
+                        } else {
+                            ++pc;
+                        }
+                        break;
+                    }
+                    case OpCode::SET_VAR: {
+                        float val = 0.0f;
+                        std::memcpy(&val, &inst.arg1, sizeof(val));
+                        for (uint32_t vi = 0; vi < b->var_count; ++vi) {
+                            if (b->vars[vi].var_id == inst.arg0) {
+                                b->var_values[vi].store(val, std::memory_order_relaxed);
+                                break;
+                            }
+                        }
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::BIND_VB: {
+                        if (inst.arg0 < 4u) {
+                            res.override_vb_asset[inst.arg0] = inst.arg1;
+                        }
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::BIND_IB: {
+                        res.override_ib_asset = inst.arg1;
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::BIND_RAW_TEX: {
+                        if (inst.arg0 < 8u) {
+                            res.override_tex_asset[inst.arg0] = inst.arg1;
+                        }
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::STAGE_SEM_TEX: {
+                        if (inst.arg0 < 4u) {
+                            sem_tex[inst.arg0] = inst.arg1;
+                        }
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::APPLY_SEM_TEX: {
+                        for (uint32_t s = 0; s < 4u; ++s) {
+                            if (sem_tex[s] != 0u) {
+                                res.override_tex_asset[s] = sem_tex[s];
+                            }
+                        }
+                        ++pc;
+                        break;
+                    }
+                    case OpCode::SKIP_DRAW: {
+                        res.skip_draw = true;
+                        ++pc;
+                        break;
+                    }
+                    default:
+                        ++pc;
+                        break;
+                }
+            }
+        }
+    }
+
+    if (res.matched) {
+        draws_matched_.fetch_add(1, std::memory_order_relaxed);
+        if (res.skip_draw) {
+            draws_skipped_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    return res;
+}
+
 RuntimeStats XxmiRuntime::get_stats() const {
     std::lock_guard<std::mutex> lock(mu_);
     RuntimeStats stats{};
@@ -405,6 +575,10 @@ RuntimeStats XxmiRuntime::get_stats() const {
         stats.total_rules += b->header->rule_count;
         stats.total_vars += b->var_count;
     }
+    stats.draws_seen = draws_seen_.load(std::memory_order_relaxed);
+    stats.draws_matched = draws_matched_.load(std::memory_order_relaxed);
+    stats.draws_skipped = draws_skipped_.load(std::memory_order_relaxed);
+    stats.dispatches_seen = dispatches_seen_.load(std::memory_order_relaxed);
     return stats;
 }
 

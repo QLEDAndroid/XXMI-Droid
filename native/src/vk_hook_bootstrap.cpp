@@ -1,6 +1,8 @@
 #include "../include/vk_hook_bootstrap.hpp"
 #include "../include/xxmivk_format.hpp"
+#include "../include/xxmivk_runtime.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <dlfcn.h>
@@ -16,7 +18,9 @@
 struct DeviceDispatch {
     PFN_vkGetDeviceProcAddr      get_device_proc_addr = nullptr;
     PFN_vkCreateBuffer           create_buffer        = nullptr;
+    PFN_vkDestroyBuffer          destroy_buffer       = nullptr;
     PFN_vkCreateImage            create_image         = nullptr;
+    PFN_vkDestroyImage           destroy_image        = nullptr;
     PFN_vkCmdBindVertexBuffers   bind_vertex_buffers  = nullptr;
     PFN_vkCmdBindIndexBuffer     bind_index_buffer    = nullptr;
     PFN_vkCmdBindDescriptorSets  bind_descriptor_sets = nullptr;
@@ -24,10 +28,21 @@ struct DeviceDispatch {
     PFN_vkCmdDrawIndexed         cmd_draw_indexed     = nullptr;
 };
 
+struct CmdBindState {
+    VkDevice        device = VK_NULL_HANDLE;
+    VkBuffer        bound_vbs[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkBuffer        bound_ib = VK_NULL_HANDLE;
+    VkDescriptorSet bound_ds[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+};
+
 static PFN_vkGetInstanceProcAddr g_orig_gipa = nullptr;
 static PFN_vkGetDeviceProcAddr   g_orig_gdpa = nullptr;
 static std::mutex g_dispatch_mu;
 static std::unordered_map<VkDevice, DeviceDispatch> g_device_dispatch;
+static std::unordered_map<VkCommandBuffer, CmdBindState> g_cmd_state;
+static std::unordered_map<VkBuffer, uint64_t> g_buffer_hashes;
+static std::atomic<XxmiRuntime*> g_runtime_ptr{nullptr};
+
 static std::atomic<bool> g_hooks_active{false};
 static std::atomic<uint64_t> g_gipa_hits{0};
 static std::atomic<uint64_t> g_gdpa_hits{0};
@@ -36,21 +51,214 @@ static std::atomic<int> g_sh_gipa_errno{0};
 static std::atomic<int> g_sh_gdpa_errno{0};
 static char g_sh_err_msg[256] = "ok";
 
+void set_vulkan_runtime(XxmiRuntime* rt) {
+    g_runtime_ptr.store(rt, std::memory_order_release);
+}
+
+static DeviceDispatch get_device_dispatch_copy(VkDevice device) {
+    std::lock_guard<std::mutex> lock(g_dispatch_mu);
+    auto it = g_device_dispatch.find(device);
+    if (it != g_device_dispatch.end()) return it->second;
+    if (!g_device_dispatch.empty()) return g_device_dispatch.begin()->second;
+    return DeviceDispatch{};
+}
+
+static DeviceDispatch get_cmd_dispatch_copy(VkCommandBuffer cmd, CmdBindState& out_state) {
+    std::lock_guard<std::mutex> lock(g_dispatch_mu);
+    auto cit = g_cmd_state.find(cmd);
+    if (cit != g_cmd_state.end()) {
+        out_state = cit->second;
+        auto dit = g_device_dispatch.find(cit->second.device);
+        if (dit != g_device_dispatch.end()) return dit->second;
+    }
+    if (!g_device_dispatch.empty()) return g_device_dispatch.begin()->second;
+    return DeviceDispatch{};
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL xxmi_vkCreateBuffer(
+    VkDevice device,
+    const VkBufferCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkBuffer* pBuffer)
+{
+    const DeviceDispatch dd = get_device_dispatch_copy(device);
+    if (!dd.create_buffer) return VK_ERROR_INITIALIZATION_FAILED;
+    const VkResult rc = dd.create_buffer(device, pCreateInfo, pAllocator, pBuffer);
+    if (rc == VK_SUCCESS && pBuffer && *pBuffer != VK_NULL_HANDLE && pCreateInfo) {
+        const uint64_t sig = (static_cast<uint64_t>(pCreateInfo->size) << 16) ^
+                             static_cast<uint64_t>(pCreateInfo->usage);
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_buffer_hashes[*pBuffer] = sig;
+    }
+    return rc;
+}
+
+static VKAPI_ATTR void VKAPI_CALL xxmi_vkDestroyBuffer(
+    VkDevice device,
+    VkBuffer buffer,
+    const VkAllocationCallbacks* pAllocator)
+{
+    if (buffer != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_buffer_hashes.erase(buffer);
+    }
+    const DeviceDispatch dd = get_device_dispatch_copy(device);
+    if (dd.destroy_buffer) {
+        dd.destroy_buffer(device, buffer, pAllocator);
+    }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL xxmi_vkCreateImage(
+    VkDevice device,
+    const VkImageCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkImage* pImage)
+{
+    const DeviceDispatch dd = get_device_dispatch_copy(device);
+    if (!dd.create_image) return VK_ERROR_INITIALIZATION_FAILED;
+    return dd.create_image(device, pCreateInfo, pAllocator, pImage);
+}
+
+static VKAPI_ATTR void VKAPI_CALL xxmi_vkDestroyImage(
+    VkDevice device,
+    VkImage image,
+    const VkAllocationCallbacks* pAllocator)
+{
+    const DeviceDispatch dd = get_device_dispatch_copy(device);
+    if (dd.destroy_image) {
+        dd.destroy_image(device, image, pAllocator);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdBindVertexBuffers(
+    VkCommandBuffer commandBuffer,
+    uint32_t firstBinding,
+    uint32_t bindingCount,
+    const VkBuffer* pBuffers,
+    const VkDeviceSize* pOffsets)
+{
+    DeviceDispatch dd{};
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        CmdBindState& st = g_cmd_state[commandBuffer];
+        if (st.device == VK_NULL_HANDLE && !g_device_dispatch.empty()) {
+            st.device = g_device_dispatch.begin()->first;
+        }
+        if (pBuffers) {
+            for (uint32_t i = 0; i < bindingCount; ++i) {
+                const uint32_t slot = firstBinding + i;
+                if (slot < 4u) st.bound_vbs[slot] = pBuffers[i];
+            }
+        }
+        auto dit = g_device_dispatch.find(st.device);
+        if (dit != g_device_dispatch.end()) dd = dit->second;
+        else if (!g_device_dispatch.empty()) dd = g_device_dispatch.begin()->second;
+    }
+    if (dd.bind_vertex_buffers) {
+        dd.bind_vertex_buffers(commandBuffer, firstBinding, bindingCount, pBuffers, pOffsets);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdBindIndexBuffer(
+    VkCommandBuffer commandBuffer,
+    VkBuffer buffer,
+    VkDeviceSize offset,
+    VkIndexType indexType)
+{
+    DeviceDispatch dd{};
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        CmdBindState& st = g_cmd_state[commandBuffer];
+        if (st.device == VK_NULL_HANDLE && !g_device_dispatch.empty()) {
+            st.device = g_device_dispatch.begin()->first;
+        }
+        st.bound_ib = buffer;
+        auto dit = g_device_dispatch.find(st.device);
+        if (dit != g_device_dispatch.end()) dd = dit->second;
+        else if (!g_device_dispatch.empty()) dd = g_device_dispatch.begin()->second;
+    }
+    if (dd.bind_index_buffer) {
+        dd.bind_index_buffer(commandBuffer, buffer, offset, indexType);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdBindDescriptorSets(
+    VkCommandBuffer commandBuffer,
+    VkPipelineBindPoint pipelineBindPoint,
+    VkPipelineLayout layout,
+    uint32_t firstSet,
+    uint32_t descriptorSetCount,
+    const VkDescriptorSet* pDescriptorSets,
+    uint32_t dynamicOffsetCount,
+    const uint32_t* pDynamicOffsets)
+{
+    DeviceDispatch dd{};
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        CmdBindState& st = g_cmd_state[commandBuffer];
+        if (st.device == VK_NULL_HANDLE && !g_device_dispatch.empty()) {
+            st.device = g_device_dispatch.begin()->first;
+        }
+        if (pDescriptorSets) {
+            for (uint32_t i = 0; i < descriptorSetCount; ++i) {
+                const uint32_t slot = firstSet + i;
+                if (slot < 4u) st.bound_ds[slot] = pDescriptorSets[i];
+            }
+        }
+        auto dit = g_device_dispatch.find(st.device);
+        if (dit != g_device_dispatch.end()) dd = dit->second;
+        else if (!g_device_dispatch.empty()) dd = g_device_dispatch.begin()->second;
+    }
+    if (dd.bind_descriptor_sets) {
+        dd.bind_descriptor_sets(
+            commandBuffer, pipelineBindPoint, layout, firstSet,
+            descriptorSetCount, pDescriptorSets, dynamicOffsetCount, pDynamicOffsets);
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDispatch(
     VkCommandBuffer cmd, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
 {
-    // Phase 2: Intercept Unity GPU Compute Skinning (DRAW_TYPE == 1 + VertexLimitRaise)
-    (void)cmd; (void)groupCountX; (void)groupCountY; (void)groupCountZ;
+    if (XxmiRuntime* rt = g_runtime_ptr.load(std::memory_order_acquire)) {
+        rt->record_dispatch();
+    }
+    CmdBindState st{};
+    const DeviceDispatch dd = get_cmd_dispatch_copy(cmd, st);
+    if (dd.cmd_dispatch) {
+        dd.cmd_dispatch(cmd, groupCountX, groupCountY, groupCountZ);
+    }
 }
 
 static VKAPI_ATTR void VKAPI_CALL xxmi_vkCmdDrawIndexed(
     VkCommandBuffer cmd, uint32_t indexCount, uint32_t instanceCount,
     uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance)
 {
-    // Phase 1: Lookup active VkDevice + bound buffer/descriptor hashes for `cmd`,
-    // evaluate .xxmivk 8-byte bytecode rules, apply overrides or skip draw.
-    (void)cmd; (void)indexCount; (void)instanceCount;
-    (void)firstIndex; (void)vertexOffset; (void)firstInstance;
+    CmdBindState st{};
+    const DeviceDispatch dd = get_cmd_dispatch_copy(cmd, st);
+
+    uint64_t target_hash = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        if (st.bound_ib != VK_NULL_HANDLE) {
+            auto it = g_buffer_hashes.find(st.bound_ib);
+            if (it != g_buffer_hashes.end()) target_hash = it->second;
+        }
+        if (target_hash == 0 && st.bound_vbs[0] != VK_NULL_HANDLE) {
+            auto it = g_buffer_hashes.find(st.bound_vbs[0]);
+            if (it != g_buffer_hashes.end()) target_hash = it->second;
+        }
+    }
+
+    if (XxmiRuntime* rt = g_runtime_ptr.load(std::memory_order_acquire)) {
+        const DrawEvalResult eval = rt->evaluate_draw(target_hash, indexCount, firstIndex);
+        if (eval.skip_draw) {
+            return;
+        }
+    }
+
+    if (dd.cmd_draw_indexed) {
+        dd.cmd_draw_indexed(cmd, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+    }
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
@@ -63,6 +271,44 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xxmi_vkGetDeviceProcAddr(
     PFN_vkVoidFunction real_fn = g_orig_gdpa(device, pName);
     if (!real_fn || !pName) return real_fn;
 
+    if (std::strcmp(pName, "vkCreateBuffer") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkCreateBuffer);
+    }
+    if (std::strcmp(pName, "vkDestroyBuffer") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].destroy_buffer = reinterpret_cast<PFN_vkDestroyBuffer>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkDestroyBuffer);
+    }
+    if (std::strcmp(pName, "vkCreateImage") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].create_image = reinterpret_cast<PFN_vkCreateImage>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkCreateImage);
+    }
+    if (std::strcmp(pName, "vkDestroyImage") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].destroy_image = reinterpret_cast<PFN_vkDestroyImage>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkDestroyImage);
+    }
+    if (std::strcmp(pName, "vkCmdBindVertexBuffers") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].bind_vertex_buffers =
+            reinterpret_cast<PFN_vkCmdBindVertexBuffers>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkCmdBindVertexBuffers);
+    }
+    if (std::strcmp(pName, "vkCmdBindIndexBuffer") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].bind_index_buffer =
+            reinterpret_cast<PFN_vkCmdBindIndexBuffer>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkCmdBindIndexBuffer);
+    }
+    if (std::strcmp(pName, "vkCmdBindDescriptorSets") == 0) {
+        std::lock_guard<std::mutex> lock(g_dispatch_mu);
+        g_device_dispatch[device].bind_descriptor_sets =
+            reinterpret_cast<PFN_vkCmdBindDescriptorSets>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&xxmi_vkCmdBindDescriptorSets);
+    }
     if (std::strcmp(pName, "vkCmdDrawIndexed") == 0) {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
         g_device_dispatch[device].cmd_draw_indexed =

@@ -2,6 +2,10 @@
 
 #include <cstdint>
 
+class XxmiRuntime;
+
+void set_vulkan_runtime(XxmiRuntime* rt);
+
 extern "C" {
 bool init_vulkan_preinit_hooks();
 bool are_vulkan_hooks_active();
