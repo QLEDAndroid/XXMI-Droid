@@ -204,4 +204,104 @@ static inline __m128i _mm_shuffle_epi32(__m128i a, int imm) {
     }
     return r;
 }
+
+static inline __m128i _mm_cvtsi32_si128(int a) {
+    __m128i r;
+    memset(r.u8, 0, 16);
+    uint32_t v = (uint32_t)a;
+    memcpy(r.u8, &v, 4);
+    return r;
+}
+
+static inline __m128i _mm_set1_epi16(short a) {
+    __m128i r;
+    uint16_t v = (uint16_t)a;
+    for (int i = 0; i < 8; ++i) memcpy(r.u8 + i * 2, &v, 2);
+    return r;
+}
+
+static inline __m128i _mm_set_epi16(
+    short e7, short e6, short e5, short e4,
+    short e3, short e2, short e1, short e0) {
+    __m128i r;
+    uint16_t vals[8] = {
+        (uint16_t)e0, (uint16_t)e1, (uint16_t)e2, (uint16_t)e3,
+        (uint16_t)e4, (uint16_t)e5, (uint16_t)e6, (uint16_t)e7
+    };
+    memcpy(r.u8, vals, 16);
+    return r;
+}
+
+static inline __m128i _mm_add_epi16(__m128i a, __m128i b) {
+    __m128i r;
+    for (int i = 0; i < 8; ++i) {
+        int16_t va, vb;
+        memcpy(&va, a.u8 + i * 2, 2);
+        memcpy(&vb, b.u8 + i * 2, 2);
+        int16_t vr = (int16_t)(va + vb);
+        memcpy(r.u8 + i * 2, &vr, 2);
+    }
+    return r;
+}
+
+static inline __m128i _mm_sub_epi16(__m128i a, __m128i b) {
+    __m128i r;
+    for (int i = 0; i < 8; ++i) {
+        int16_t va, vb;
+        memcpy(&va, a.u8 + i * 2, 2);
+        memcpy(&vb, b.u8 + i * 2, 2);
+        int16_t vr = (int16_t)(va - vb);
+        memcpy(r.u8 + i * 2, &vr, 2);
+    }
+    return r;
+}
+
+static inline __m128i _mm_srai_epi16(__m128i a, int imm) {
+    __m128i r;
+    for (int i = 0; i < 8; ++i) {
+        int16_t va;
+        memcpy(&va, a.u8 + i * 2, 2);
+        int16_t vr = (imm >= 16) ? (va < 0 ? -1 : 0) : (int16_t)(va >> imm);
+        memcpy(r.u8 + i * 2, &vr, 2);
+    }
+    return r;
+}
+
+static inline __m128i _mm_cmpgt_epi16(__m128i a, __m128i b) {
+    __m128i r;
+    for (int i = 0; i < 8; ++i) {
+        int16_t va, vb;
+        memcpy(&va, a.u8 + i * 2, 2);
+        memcpy(&vb, b.u8 + i * 2, 2);
+        uint16_t vr = (va > vb) ? 0xFFFF : 0x0000;
+        memcpy(r.u8 + i * 2, &vr, 2);
+    }
+    return r;
+}
+
+static inline __m128i _mm_unpacklo_epi16(__m128i a, __m128i b) {
+    __m128i r;
+    for (int i = 0; i < 4; ++i) {
+        memcpy(r.u8 + (2 * i) * 2, a.u8 + i * 2, 2);
+        memcpy(r.u8 + (2 * i + 1) * 2, b.u8 + i * 2, 2);
+    }
+    return r;
+}
+
+static inline __m128i _mm_packs_epi16(__m128i a, __m128i b) {
+    __m128i r;
+    for (int i = 0; i < 8; ++i) {
+        int16_t v;
+        memcpy(&v, a.u8 + i * 2, 2);
+        int8_t c = v > 127 ? 127 : (v < -128 ? -128 : (int8_t)v);
+        r.u8[i] = (uint8_t)c;
+    }
+    for (int i = 0; i < 8; ++i) {
+        int16_t v;
+        memcpy(&v, b.u8 + i * 2, 2);
+        int8_t c = v > 127 ? 127 : (v < -128 ? -128 : (int8_t)v);
+        r.u8[8 + i] = (uint8_t)c;
+    }
+    return r;
+}
 #endif
